@@ -482,7 +482,9 @@ it.each([
         }),
       ),
     ).toMatchObject({ sessionId: child.sessionId });
-    expect(isTranscriptV2(database.db, child.sessionId)).toBe(destination === "v2");
+    expect(isTranscriptV2(database.db, child.sessionId)).toBe(
+      source === "v2" || destination === "v2",
+    );
     expect(await loadSessionTranscriptEvents(child)).toEqual(before);
     expect(await loadSessionTranscriptEvents(parent)).toEqual(events);
   },

@@ -154,7 +154,7 @@ it.each([
   { source: "v2", destination: "v1", crossStore: true },
   { source: "v2", destination: "v2", crossStore: true },
 ] as const)(
-  "creates an independent $source → $destination fork and keeps both formats writable after policy reversal (crossStore=$crossStore)",
+  "creates an independent $source → $destination fork and keeps both chats writable after policy reversal (crossStore=$crossStore)",
   async ({ source, destination, crossStore }) => {
     const { parent, child } = fixture(crossStore);
     const inheritedLeafId = await seedTranscript(parent, source);
@@ -184,7 +184,7 @@ it.each([
 
     const reopenedParent = await reopenUnderPolicy(parent, source === "v1" ? "v2" : "v1");
     expect(await loadSessionTranscriptEvents(parent)).toEqual(parentBefore);
-    expectFormat(parent, source);
+    expectFormat(parent, crossStore ? source : "v2");
     const parentTailId = await reopenedParent.appendMessageAsync({
       role: "user",
       content: "Parent only after policy reversal",
@@ -201,7 +201,7 @@ it.each([
 
     const reopenedChild = await reopenUnderPolicy(child, destination === "v1" ? "v2" : "v1");
     expect(await loadSessionTranscriptEvents(child)).toEqual(childBefore);
-    expectFormat(child, destination);
+    expectFormat(child, crossStore ? destination : "v2");
     const childTailId = await reopenedChild.appendMessageAsync({
       role: "user",
       content: "Child only after policy reversal",
@@ -215,8 +215,8 @@ it.each([
       message: { role: "user", content: "Child only after policy reversal" },
     });
     expect(await loadSessionTranscriptEvents(parent)).toEqual(parentAfter);
-    expectFormat(parent, source);
-    expectFormat(child, destination);
+    expectFormat(parent, crossStore ? source : "v2");
+    expectFormat(child, crossStore ? destination : "v2");
   },
 );
 
@@ -314,6 +314,6 @@ it.each([false, true])(
     expect(await loadSessionTranscriptEvents(child)).toEqual(committed);
     expect(await loadSessionTranscriptEvents(parent)).toEqual(parentAfter);
     expectFormat(parent, "v2");
-    expectFormat(child, "v1");
+    expectFormat(child, crossStore ? "v1" : "v2");
   },
 );

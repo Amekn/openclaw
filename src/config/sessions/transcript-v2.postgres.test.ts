@@ -23,6 +23,7 @@ import { prepareSharedSessionFork } from "./session-shared-fork-plan.js";
 import { commitSharedSessionFork } from "./session-shared-fork.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { withNewTranscriptStorage } from "./transcript-storage-policy.js";
+import { convertTranscriptsToV2 } from "./transcript-v2-convert.worker.js";
 import {
   assertTranscriptV2Coverage,
   hasTranscriptV2Storage,
@@ -80,6 +81,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL shared transcript storage", (
     expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
     expect(admit(() => isTranscriptV2(reopened.db, "first"))).toBe(true);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "first"))).toEqual(events);
+    expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "plain"))).toHaveLength(3);
+    admit(() => runOpenClawAgentWriteTransaction(({ db }) => convertTranscriptsToV2(db), options));
+    expect(admit(() => isTranscriptV2(reopened.db, "plain"))).toBe(true);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "plain"))).toHaveLength(3);
   });
 

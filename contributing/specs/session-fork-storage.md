@@ -8,7 +8,7 @@ read_when:
 
 # Copy-on-write session forks
 
-**Implemented behind an experimental setting, 2026-12-24.** V1 stays the default and existing chats are never converted. [As built](#as-built) describes the current design. Later sections keep the research and earlier prototypes that led to it, so their table names and measurements can differ from the code.
+**Implemented behind an experimental setting, 2026-12-24.** V1 stays the default. Turning V2 on converts existing chats in place. [As built](#as-built) describes the current design. Later sections keep the research and earlier prototypes that led to it, so their table names and measurements can differ from the code.
 
 ## What a fork promises
 
@@ -32,7 +32,9 @@ Side Chat inherits completed history. Forking at a user message excludes it and 
 
 **Forks.** Whole-chat, message, thread, rewound and labelled forks share history when the original is V2 and in the same database. The planner checks that the shared version matches a full copy. Otherwise the fork is copied: V1 originals, archived originals, other databases, side appends and history whose stored links need repair.
 
-**Format choice.** `session.transcriptStorage` is the only input. It applies when a chat's first row is written. Imports and incognito chats stay on V1. The tables are created when a database opens with V2 selected, so that adding them cannot interrupt a running read.
+**Format choice.** `session.transcriptStorage` is the only input. It applies when a chat's first row is written. Imports start on V1, and incognito chats stay on it. The tables are created when a database opens with V2 selected, so that adding them cannot interrupt a running read.
+
+**Existing chats.** While V2 is selected and its tables exist, the agent database worker converts every V1 chat before its first write after it opens the database, or after V2 is turned on. At startup that happens before the Gateway serves requests. Turning V2 on in a running Gateway converts nothing until the first V2 chat adds the tables, so switching it back off before then leaves the reader floor alone. Conversion adds one `transcript_v2_heads` row for each chat, and a `transcript_v2_gaps` row wherever entry numbers are missing. It does not read, move or rewrite messages. On a 9.4 GB database it converted 7,925 chats with 1.9 million entries in 0.9 seconds from an empty disk cache, and added 0.8 MB. Later starts took 2 ms to find nothing left to convert. Chats in cold storage convert too, but a fork still copies them until they are restored. A chat whose first entry is missing, or whose index runs past its last entry, stays on V1 and forks by copying. Forks made by copying keep their copies. Selecting V1 again converts nothing back.
 
 **Search.** A shared message is indexed once. A result names one chat and lists the other forks the viewer may open.
 
@@ -355,3 +357,4 @@ Before a material change, obtain [storage design acceptance](../reference/databa
 - **2026-12-24, implemented:** the setting is the only way to select a format. Per-call format options were removed after one route ignored the setting and another rejected it.
 - **2026-12-24, review:** restoring a fork before archive cleanup finished duplicated its shared rows. Trailing-entry cleanup misread positions in forks that skip history. Search hid active forks while their archived original waited for cleanup. Each now has a regression test.
 - **2026-12-24, open:** whether to raise the agent schema version so older builds refuse a database that contains V2 chats.
+- **2026-12-30, agreed:** turning V2 on converts existing chats, including where V2 was already on. This replaces the 2026-12-24 decision to leave them on V1. Include chats in cold storage, and leave existing forks' copies alone. Whether V2 may raise the reader floor is still open, because the [database rules](../reference/database-schemas/version-bumps.md) now forbid it. Converting chats does not raise it further.

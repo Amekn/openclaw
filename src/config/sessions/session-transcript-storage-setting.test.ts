@@ -12,6 +12,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { prepareOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
@@ -35,6 +36,11 @@ import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
+import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
 import { readSessionForkPlan } from "./session-fork-plan.js";
 import { commitSessionForkMessageCut } from "./session-message-cut.worker.js";
 import { capturePreparedTranscriptModelPromptProjection } from "./session-message-rewrite.js";
@@ -94,24 +100,114 @@ const owners = (scope: Scope, sessionId: string) => {
     : [];
 };
 
-it("stores a chat that starts with a message in the configured format and never changes it", () =>
+const forkOf = (parent: Scope, id: string) =>
+  forkSessionFromParentTranscript({
+    agentId: "main",
+    parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+    parentSessionKey: parent.sessionKey,
+    sessionKey: "agent:main:" + id,
+    storePath: parent.storePath,
+  });
+
+it("converts older chats each time V2 is turned on and none when it is turned off", () =>
   withTranscriptDatabase("old", async ({ scope: old }) => {
     const fresh = transcriptScope(old.env, "fresh", old.storePath);
+    const later = transcriptScope(old.env, "later", old.storePath);
+    const formats = () => [old, fresh, later].map((scope) => format(scope));
     choose();
     await startChat(old);
+    const history = await loadTranscriptEvents(old);
     choose("v2");
     await startChat(fresh);
-    expect([format(old), format(fresh)]).toEqual(["v1", "v2"]);
+    expect(formats()).toEqual(["v2", "v2", "v1"]);
+    expect(await loadTranscriptEvents(old)).toEqual(history);
 
-    const rewritten = await loadTranscriptEvents(old);
+    choose("v1");
+    await startChat(later);
     runOpenClawAgentWriteTransaction(
-      (database) => replaceSqliteTranscriptEventsInTransaction(database, old, rewritten),
+      (database) => replaceSqliteTranscriptEventsInTransaction(database, old, history),
       { agentId: "main", path: old.storePath },
     );
+    expect(formats()).toEqual(["v2", "v2", "v1"]);
+
+    choose("v2");
+    await appendTranscriptMessage(fresh, { message: { role: "user", content: "back on" } });
+    expect(formats()).toEqual(["v2", "v2", "v2"]);
+    expect(await loadTranscriptEvents(old)).toEqual(history);
+  }));
+
+it("shares an older chat with its first fork when V2 was already on before a restart", () =>
+  withTranscriptDatabase("old", async ({ scope: old }) => {
+    choose("v2");
+    await startChat(transcriptScope(old.env, "fresh", old.storePath));
     choose("v1");
-    await appendTranscriptMessage(fresh, { message: { role: "user", content: "still shared" } });
-    expect([format(old), format(fresh)]).toEqual(["v1", "v2"]);
-    expect(await loadTranscriptEvents(old)).toEqual(rewritten);
+    await startChat(old);
+    const history = await loadTranscriptEvents(old);
+    await closeOpenClawAgentDatabasesAsync();
+    choose("v2");
+    await prepareOpenClawAgentDatabaseExecution({ agentId: "main", path: old.storePath }, () => {});
+    const fork = await forkOf(old, "fork");
+    expect.assert(fork.status === "created");
+    expect(owners(old, fork.transcript.sessionId)).toEqual(["old"]);
+    const child = { ...old, sessionId: fork.transcript.sessionId, sessionKey: "agent:main:fork" };
+    expect((await loadTranscriptEvents(child)).slice(1)).toEqual(history.slice(1));
+  }));
+
+it("converts an old chat in cold storage, which can be shared once it is restored", () =>
+  withTranscriptDatabase("old", async ({ scope: old }) => {
+    choose();
+    await startChat(old);
+    const history = await loadTranscriptEvents(old);
+    const options = { agentId: "main", path: old.storePath };
+    setTranscriptActivity(options, "old", 1);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) =>
+        db.exec(
+          "UPDATE session_nodes SET updated_at = 1, last_activity_at = 1, last_interaction_at = 1",
+        ),
+      options,
+    );
+    expect(
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(old.storePath) }),
+    ).toMatchObject({ archivedTranscripts: 1 });
+    choose("v2");
+    await startChat(transcriptScope(old.env, "fresh", old.storePath));
+    expect(format(old)).toBe("v2");
+    await restoreSessionColdTranscript(old);
+    expect(await loadTranscriptEvents(old)).toEqual(history);
+    const fork = await forkOf(old, "fork");
+    expect.assert(fork.status === "created");
+    expect(owners(old, fork.transcript.sessionId)).toEqual(["old"]);
+  }));
+
+it("converts a chat with removed messages and leaves damaged ones as they were", () =>
+  withTranscriptDatabase("trimmed", async ({ scope: trimmed }) => {
+    const headless = transcriptScope(trimmed.env, "headless", trimmed.storePath);
+    const misindexed = transcriptScope(trimmed.env, "misindexed", trimmed.storePath);
+    const chats = [trimmed, headless, misindexed];
+    choose();
+    for (const chat of chats) {
+      await startChat(chat);
+    }
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        for (const table of ["transcript_event_identities", "transcript_events"]) {
+          db.exec(`DELETE FROM ${table} WHERE session_id = 'trimmed' AND seq IN (1, 2)`);
+          db.exec(`DELETE FROM ${table} WHERE session_id = 'headless' AND seq = 0`);
+        }
+        db.exec(
+          "UPDATE session_transcript_index_state SET indexed_seq = 99 WHERE session_id = 'misindexed'",
+        );
+      },
+      { agentId: "main", path: trimmed.storePath },
+    );
+    const read = () => Promise.all(chats.map((chat) => loadTranscriptEvents(chat)));
+    const before = await read();
+    await closeOpenClawAgentDatabasesAsync();
+    choose("v2");
+    await startChat(transcriptScope(trimmed.env, "fresh", trimmed.storePath));
+    expect(chats.map((chat) => format(chat))).toEqual(["v2", "v1", "v1"]);
+    expect(await read()).toEqual(before);
   }));
 
 it("lets older builds open a database until it can hold V2 chats", () =>
@@ -124,8 +220,11 @@ it("lets older builds open a database until it can hold V2 chats", () =>
     };
     choose();
     await startChat(old);
-    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
     choose("v2");
+    await appendTranscriptMessage(old, {
+      message: { role: "user", content: "before any V2 chat" },
+    });
+    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
     await startChat(transcriptScope(old.env, "fresh", old.storePath));
     expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
     choose("v1");

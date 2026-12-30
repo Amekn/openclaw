@@ -2,12 +2,18 @@ import type { Transferable } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
-import { withNewTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
+import {
+  newTranscriptStorage,
+  withNewTranscriptStorage,
+} from "../config/sessions/transcript-storage-policy.js";
+import { convertTranscriptsToV2 } from "../config/sessions/transcript-v2-convert.worker.js";
+import { hasTranscriptV2Storage } from "../config/sessions/transcript-v2-read.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
+  runSqliteImmediateTransactionSync,
   type SqliteTransactionOptions,
 } from "../infra/sqlite-transaction.js";
 import {
@@ -180,6 +186,7 @@ function openAgentDatabaseBackend(
   let openingFailure: { error: unknown } | undefined;
   let relayedCheckpointAtNs = 0n;
   admitOpen();
+  let convertedTranscripts = false;
   type RequestPreparation = ReturnType<typeof readAgentDatabaseRequestPreparation>;
   let startup: RequestPreparation | undefined;
   let publicationPreparation: RequestPreparation | undefined;
@@ -311,6 +318,17 @@ function openAgentDatabaseBackend(
     }
     if (refreshSchema && !validation) {
       validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
+    }
+    if (!input.shutdownCheckpoint && !database.db.isTransaction) {
+      const { db } = database;
+      const usesV2 = newTranscriptStorage() === "v2" && hasTranscriptV2Storage(db);
+      if (usesV2 && !convertedTranscripts) {
+        admitOpen();
+        runSqliteImmediateTransactionSync(db, () => convertTranscriptsToV2(db), {
+          operationLabel: "agent.transcript-v2.convert",
+        });
+      }
+      convertedTranscripts = usesV2;
     }
     if (!transactionAdmissionFollows || validation !== undefined) {
       requestSqliteWorkerOperationAdmission({
