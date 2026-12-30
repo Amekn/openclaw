@@ -4,7 +4,9 @@ import {
   copyFileSync,
   chmodSync,
   cpSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -579,3 +581,174 @@ console.log(createRequire(import.meta.url)("fixture-pkg"));
   );
   expectRun(fixture, 0, "require-condition\n");
 });
+
+it.skipIf(process.platform === "win32")(
+  "tightens shared tooling modes under umask 0002 so strict ownership checks accept reuse",
+  () => {
+    const root = tempDirs.make("openclaw-tooling-umask-");
+    const fixture = createToolingDependencyFixture(root);
+    fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root);
+    isolateGitConfig(fixture, root);
+    copyFileSync(
+      "scripts/lib/pnpm-lockfile-documents.mjs",
+      join(fixture.checkout, "scripts/lib/pnpm-lockfile-documents.mjs"),
+    );
+    const lock = "lockfileVersion: '9.0'\n";
+    mkdirSync(join(fixture.tooling, "node_modules/.pnpm"), { recursive: true });
+    writeFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), lock);
+    const modules = join(root, "matching-modules");
+    cpSync(join(fixture.tooling, "node_modules"), modules, { recursive: true });
+    chmodSync(modules, 0o775);
+    chmodSync(join(modules, ".pnpm"), 0o775);
+    chmodSync(join(modules, ".pnpm/lock.yaml"), 0o664);
+    fixture.writePackage("tsx", staleSource, "0.0.0-stale");
+    writeFileSync(
+      join(fixture.tooling, "node_modules/.pnpm/lock.yaml"),
+      "lockfileVersion: '6.0'\n",
+    );
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), lock);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", fixture.checkout, ...args], {
+        encoding: "utf8",
+        env: fixture.env,
+      }).trim();
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const pnpm = join(bin, "pnpm");
+    writeFileSync(
+      pnpm,
+      `#!${process.execPath}
+const fs = require("node:fs");
+if (process.argv[2] === "exec") {
+  const { spawnSync } = require("node:child_process");
+  const r = spawnSync(process.argv[3], process.argv.slice(4), { stdio: "inherit" });
+  process.exit(r.status ?? 1);
+}
+fs.cpSync(${JSON.stringify(modules)}, "node_modules", { recursive: true });
+fs.chmodSync("node_modules", 0o775);
+fs.chmodSync("node_modules/.pnpm", 0o775);
+fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
+`,
+    );
+    chmodSync(pnpm, 0o755);
+    delete fixture.env.OPENCLAW_PR_TOOLING_ROOT;
+    fixture.env.PATH = bin + delimiter + process.env.PATH;
+
+    const result = spawnSync(
+      "/bin/sh",
+      [
+        "-c",
+        'umask 0002 && exec "$1" "$2" --help',
+        "sh",
+        process.execPath,
+        join(fixture.checkout, "scripts", "crabbox-wrapper.mjs"),
+      ],
+      {
+        cwd: root,
+        env: fixture.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+    expect(result, result.stderr).toMatchObject({ status: 0, stdout: "qualified bootstrap OK\n" });
+    expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+    const published = git("config", "--get", "openclaw.pr.toolingRoot");
+    const admin = execFileSync("git", ["-C", published, "rev-parse", "--absolute-git-dir"], {
+      encoding: "utf8",
+      env: fixture.env,
+    }).trim();
+    for (const target of [
+      published,
+      join(published, "pnpm-lock.yaml"),
+      join(published, "node_modules"),
+      join(published, "node_modules/.pnpm"),
+      join(published, "node_modules/.pnpm/lock.yaml"),
+      join(published, ".git"),
+      admin,
+      join(admin, "gitdir"),
+    ]) {
+      const mode = lstatSync(target).mode & 0o7777;
+      expect(mode & 0o022, `${target} mode=${mode.toString(8)}`).toBe(0);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reports actionable diagnostics for missing origin/main, changed lockfile, and cleans unregistered staging",
+  () => {
+    const root = tempDirs.make("openclaw-tooling-diagnostics-");
+    const fixture = createToolingDependencyFixture(root);
+    fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root);
+    isolateGitConfig(fixture, root);
+    copyFileSync(
+      "scripts/lib/pnpm-lockfile-documents.mjs",
+      join(fixture.checkout, "scripts/lib/pnpm-lockfile-documents.mjs"),
+    );
+    mkdirSync(join(fixture.tooling, "node_modules/.pnpm"), { recursive: true });
+    writeFileSync(
+      join(fixture.tooling, "node_modules/.pnpm/lock.yaml"),
+      "lockfileVersion: '6.0'\n",
+    );
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", fixture.checkout, ...args], {
+        encoding: "utf8",
+        env: fixture.env,
+      }).trim();
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    delete fixture.env.OPENCLAW_PR_TOOLING_ROOT;
+
+    const noMain = expectRun(fixture, 1, "");
+    expect(noMain.stderr).toContain("Cannot resolve common base with refs/remotes/origin/main");
+    expect(noMain.stderr).toContain("git fetch origin main");
+    expect(noMain.stderr).toContain("OPENCLAW_PR_TOOLING_ROOT");
+
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# changed\n");
+    const changed = expectRun(fixture, 1, "");
+    expect(changed.stderr).toContain(
+      "Changed lockfile requires an independently installed checkout",
+    );
+    expect(changed.stderr).toContain("git fetch origin main");
+    expect(changed.stderr).toContain("pnpm install --frozen-lockfile");
+
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const fakeGit = join(root, "fake-git");
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(
+      fakeGit,
+      `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "add" ]; then
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "worktree" ] && [ "$a" = "add" ]; then
+        echo "simulated worktree add failure" >&2
+        exit 1
+      fi
+      prev="$a"
+    done
+  fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+    );
+    chmodSync(fakeGit, 0o755);
+    fixture.env.OPENCLAW_PR_GIT = fakeGit;
+    const failedAdd = expectRun(fixture, 1, "");
+    expect(failedAdd.stderr).toContain("Cannot prepare shared tooling");
+    expect(
+      readdirSync(root).filter((name) => name.startsWith("shared-pr-tooling-staging-")),
+    ).toEqual([]);
+  },
+);

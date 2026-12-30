@@ -287,9 +287,14 @@ volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowa
 and 4 GiB reserve. Frozen installs check before exporting a stage and again
 immediately before pnpm. At each checkpoint the wrapper first tries to hold
 the matching entry under the metadata lock. If another wrapper published it
-during export, the caller discards its own stage and uses the held entry.
+during export, or if a late capacity check, install error, or signal aborts the
+stage before publication, the wrapper immediately discards its unpublished stage
+directory and removes its own `install` transition record under the metadata lock
+so rejected stages do not strand gigabytes on disk.
 Shared-tooling replacements check before creating their checkout and again
-before pnpm. After qualifying the staging checkout, the resolver checks the
+before pnpm, enforce non-group/world-writable modes (`0o022` stripped on owner
+files and worktree metadata) so Linux hosts with default `umask 0002` reuse the
+published sibling cleanly, and remove unregistered failed staging directories. After qualifying the staging checkout, the resolver checks the
 keyed and numbered installations again. If a peer published a matching
 installation, the resolver uses it and removes only its own staging checkout.
 If either capacity check refuses a new install, the resolver checks once

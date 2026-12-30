@@ -1100,6 +1100,46 @@ export function publishDependencyCache(lock, stage, entry, anchor) {
   acquire(context, entry, anchor, true, stage);
 }
 
+export function discardDependencyCacheStage(lock, stage, anchor) {
+  const context = ledger(lock);
+  assertAnchor(anchor);
+  if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
+    throw new Error("Frozen dependency stage is outside its owned namespace");
+  }
+  const row = context.db
+    .prepare("SELECT * FROM dependency_transitions WHERE path = ? AND kind = 'install'")
+    .get(stage);
+  if (!row) {
+    return false;
+  }
+  if (
+    row.anchor_path !== anchor.path ||
+    row.anchor_dev !== String(anchor.dev) ||
+    row.anchor_ino !== String(anchor.ino)
+  ) {
+    throw new Error("Frozen dependency stage belongs to a different anchor");
+  }
+  const present = lstatSync(stage, { throwIfNoEntry: false });
+  if (present) {
+    if (unrecordedStage(row)) {
+      directory(stage);
+      rmdirSync(stage);
+    } else {
+      const identity = directory(stage);
+      if (!rowMatches(row, "", identity)) {
+        throw new Error("PR dependency stage identity changed");
+      }
+      rmSync(stage, { recursive: true });
+    }
+  }
+  transaction(context, () => {
+    context.db
+      .prepare("DELETE FROM dependency_transitions WHERE path = ? AND kind = 'install'")
+      .run(stage);
+  });
+  return true;
+}
+
 function assertDependencyTargets(targets, destination) {
   const cache = dependencyCacheRoot();
   const privateCache = dirname(cache);

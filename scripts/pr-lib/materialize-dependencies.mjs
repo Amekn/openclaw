@@ -149,23 +149,10 @@ export function findPublishedTooling({
       }
       if (automatic) {
         const receipt = JSON.parse(readFileSync(marker, "utf8"));
-        const lock = join(candidate, "node_modules/.pnpm/lock.yaml");
-        const source = join(candidate, "pnpm-lock.yaml");
-        if (!physical(lock, false) || !physical(source, false)) {
-          continue;
-        }
-        if (!readFileSync(lock).equals(installedBytes)) {
-          continue;
-        }
-        const store = join(candidate, "node_modules/.pnpm");
-        if (!physical(store)) {
-          continue;
-        }
         if (
           receipt.version !== 1 ||
           receipt.key !== expectedKey ||
           receipt.sourceLock !== sourceDigest ||
-          receipt.sourceLock !== hash(readFileSync(source)) ||
           receipt.installedLock !== installedDigest ||
           !isDeepStrictEqual(receipt.runtime, {
             platform: process.platform,
@@ -173,6 +160,36 @@ export function findPublishedTooling({
             modules: process.versions.modules,
             node: process.version,
           })
+        ) {
+          continue;
+        }
+        const lock = join(candidate, "node_modules/.pnpm/lock.yaml");
+        const source = join(candidate, "pnpm-lock.yaml");
+        const store = join(candidate, "node_modules/.pnpm");
+        const isGroupOrWorldWritableOwned = (target, dir = true) => {
+          const stat = lstatSync(target, { throwIfNoEntry: false });
+          return (
+            Boolean(stat) &&
+            (dir ? stat.isDirectory() : stat.isFile()) &&
+            stat.uid === process.getuid() &&
+            (stat.mode & 0o022) !== 0
+          );
+        };
+        if (!physical(lock, false) || !physical(source, false) || !physical(store)) {
+          if (
+            isGroupOrWorldWritableOwned(lock, false) ||
+            isGroupOrWorldWritableOwned(source, false) ||
+            isGroupOrWorldWritableOwned(store, true)
+          ) {
+            console.error(
+              `Skipping shared tooling ${candidate}: group/world-writable permissions fail strict ownership checks (recreate or run chmod -R go-w to reuse).`,
+            );
+          }
+          continue;
+        }
+        if (
+          !readFileSync(lock).equals(installedBytes) ||
+          receipt.sourceLock !== hash(readFileSync(source))
         ) {
           continue;
         }
@@ -317,9 +334,10 @@ export function assertDependencyInstallSpace(directory) {
     );
   }
   if (available < required) {
+    const availableGiB = (Number(available) / 1024 ** 3).toFixed(2);
     throw Object.assign(
       new Error(
-        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`,
+        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available (${availableGiB} GiB), ${required} required (4 GiB setup plus 4 GiB reserve). Free space, run scripts/pr gc, or set OPENCLAW_PR_TOOLING_ROOT to a matching installed full checkout.`,
       ),
       { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
     );

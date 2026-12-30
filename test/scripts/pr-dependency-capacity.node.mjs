@@ -1979,6 +1979,15 @@ test(
           readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
           false,
         );
+        const ledgerDb = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+        try {
+          assert.equal(
+            ledgerDb.prepare("SELECT count(*) AS n FROM dependency_transitions").get().n,
+            0,
+          );
+        } finally {
+          ledgerDb.close();
+        }
       }
       const older = join(f.root, "older-helper/scripts/pr-lib");
       mkdirSync(older, { recursive: true });
@@ -2428,7 +2437,14 @@ assert.throws(() => ${create}, error => error === failure);`
       succeeded(nested);
       return nested.stdout;
     };
-    return { path, release, publish, nestedStage };
+    const discard = (targetPath = path) =>
+      run(
+        `publisher-${suffix}`,
+        `process.stdout.write(String(api.withDependencyCacheLock(cache, lock => api.discardDependencyCacheStage(lock, ${JSON.stringify(targetPath)}, anchor))));`,
+        lease,
+        fd,
+      );
+    return { path, release, publish, nestedStage, discard };
   };
   const miss = (role, remaining = [], target = requested) => {
     const result = run(
@@ -3401,7 +3417,7 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
     reading = { bsize: 1n, bavail: BigInt(floor - 1), bfree: BigInt(floor * 2) };
     assert.throws(
       () => assertDependencyInstallSpace("synthetic-installation"),
-      /Insufficient disk space/,
+      /Insufficient disk space.*8\.00 GiB|Insufficient disk space.*7\.99 GiB|Insufficient disk space.*GiB.*scripts\/pr gc.*OPENCLAW_PR_TOOLING_ROOT/,
     );
     reading = { bsize: 4096n, bavail: BigInt(floor / 4096) };
     assertDependencyInstallSpace("synthetic-installation");
@@ -3410,3 +3426,47 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
     syncBuiltinESMExports();
   }
 });
+
+test(
+  "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { db, stage } = await replayFixture(t);
+    const owned = stage("a");
+    const foreign = stage("b");
+    writeFileSync(join(owned.path, "partial-artifact"), "partial\n");
+    assert.equal(existsSync(owned.path), true);
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM dependency_transitions WHERE path = ?").get(owned.path)
+        .n,
+      1,
+    );
+
+    const foreignReject = foreign.discard(owned.path);
+    assert.equal(foreignReject.status, 1);
+    assert.match(foreignReject.stderr, /different anchor/);
+    assert.equal(existsSync(owned.path), true);
+
+    const ownerDiscard = owned.discard();
+    assert.equal(ownerDiscard.status, 0, ownerDiscard.stderr);
+    assert.equal(ownerDiscard.stdout, "true");
+    assert.equal(existsSync(owned.path), false);
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM dependency_transitions WHERE path = ?").get(owned.path)
+        .n,
+      0,
+    );
+    const repeatDiscard = owned.discard();
+    assert.equal(repeatDiscard.status, 0, repeatDiscard.stderr);
+    assert.equal(repeatDiscard.stdout, "false");
+
+    rmSync(foreign.path, { recursive: true });
+    mkdirSync(foreign.path, { mode: 0o700 });
+    const tampered = foreign.discard();
+    assert.equal(tampered.status, 1);
+    assert.match(tampered.stderr, /stage identity changed/);
+    assert.equal(existsSync(foreign.path), true);
+    owned.release();
+    foreign.release();
+  },
+);

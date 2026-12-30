@@ -38,6 +38,11 @@ export declare function stageDependencyCache(
   entry: string,
   anchor: AnchorIdentity,
 ): string;
+export declare function discardDependencyCacheStage(
+  lock: CacheLock,
+  stage: string,
+  anchor: AnchorIdentity,
+): boolean;
 export declare function collectAndHoldDependencyCache(
   cache: string,
   entry: string,

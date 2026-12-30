@@ -51,6 +51,26 @@ Check usable CPU, RAM, and free disk before the workload. Boat uses lease-local
 package caches; the optional 80/40-GB cache-volume settings apply only to providers
 that support volumes.
 
+### Secondary-host tooling, auth, and disk preflight
+
+Launching `scripts/crabbox-wrapper.mjs` from a checkout without local `node_modules`
+requires a matching full tooling checkout (verified against `pnpm-lock.yaml`). If
+preflight stops before allocating a runner:
+
+- **Missing or stale `refs/remotes/origin/main` or lockfile mismatch:** Run
+  `git fetch origin main` in the canonical checkout when the branch did not change
+  `pnpm-lock.yaml`; otherwise run `pnpm install --frozen-lockfile` in the full
+  checkout or set `OPENCLAW_PR_TOOLING_ROOT` (or `git config openclaw.pr.toolingRoot`)
+  to an installed full checkout matching `pnpm-lock.yaml`.
+- **Tight disk headroom (<8 GiB free on the tooling/staging volume):** Cold shared
+  tooling installation refuses before running `pnpm install`. Reuse a matching
+  installed full checkout via `OPENCLAW_PR_TOOLING_ROOT`, free space (`scripts/pr gc`),
+  or run `pnpm check:changed` locally and let hosted PR CI run the broad suite.
+- **Authorization refusal before dispatch (`403`, read-only credentials, or broker auth failure):**
+  Stop immediately instead of retrying the same host. Refresh broker authentication
+  (`crabbox login --url https://crabbox.openclaw.ai`) or push the verified branch to a
+  PR so hosted PR CI runs after local `pnpm check:changed` passes.
+
 ### Explicit Testbox proof
 
 Testbox `run` and `warmup` use the workflow from `main` so new allocations
