@@ -249,6 +249,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 ### Message normalization and context
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
+- **Albums** arrive as one message with the caption and linked photos or videos in order. If an album is incomplete, OpenClaw delivers the items it received after a short wait. Separate sends stay separate.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
 - **Forwarded messages** are marked as forwarded for the agent. WhatsApp does not say who wrote them. Slash commands inside forwarded text do not run.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.

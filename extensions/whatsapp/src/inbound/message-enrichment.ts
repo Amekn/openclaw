@@ -1,4 +1,4 @@
-import type { proto, WAMessage, WASocket } from "baileys";
+import { proto, type WAMessage, type WASocket } from "baileys";
 import {
   formatInboundMediaUnavailableText,
   formatLocationText,
@@ -72,7 +72,24 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  if (!body && !mediaKind && !params.revoke) {
+  const header = msg.message?.albumMessage;
+  const association =
+    msg.message?.messageContextInfo?.messageAssociation ??
+    messageProjection[0]?.messageContextInfo?.messageAssociation;
+  const parentId = association?.parentMessageKey?.id;
+  const album =
+    header && msg.key.id
+      ? {
+          id: msg.key.id,
+          expected: (header.expectedImageCount ?? 0) + (header.expectedVideoCount ?? 0),
+        }
+      : parentId &&
+          (mediaKind === "image" || mediaKind === "video") &&
+          proto.MessageAssociation.fromObject({ associationType: association.associationType })
+            .associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM
+        ? { id: parentId, index: association.messageIndex ?? undefined }
+        : undefined;
+  if (!body && !mediaKind && !params.revoke && !album) {
     return null;
   }
   body = body ?? "";
@@ -147,6 +164,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   return {
     body,
     commandBody,
+    album,
     location: location ?? undefined,
     contactContext,
     externalAdReplyContext,

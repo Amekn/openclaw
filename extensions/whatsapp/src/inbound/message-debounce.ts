@@ -10,11 +10,13 @@ import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./dura
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import {
   groupText,
+  inboundMedia,
   type AdmittedWebInboundCallbackMessage,
   type WhatsAppGroupText,
 } from "./types.js";
 
 export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
+  album?: { id: string; expected?: number; index?: number };
   debounceKey?: string;
   debounceKeyTracked?: boolean;
   turnAdoptionLifecycle?: WhatsAppIngressLifecycle;
@@ -47,6 +49,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       forwarded: boolean;
       replayId?: string;
       members?: Set<string>;
+      albumSize?: number;
     }
   >();
   const activeFlushes = new Set<Promise<void>>();
@@ -132,6 +135,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     ].join(",");
 
   const splitTurns = (entries: BufferedMessage[]) => {
+    if (entries[0]?.album) {
+      return [entries.toSorted(byReceipt)];
+    }
     const turns: BufferedMessage[][] = [];
     const turn: BufferedMessage[] = [];
     const ordered = entries.toSorted(
@@ -228,10 +234,13 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         ? 0
         : entry.debounceMs,
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
-    shouldDebounce: (msg) => Boolean(msg.replayId) || shouldDebounce(msg),
+    shouldDebounce: (msg) => Boolean(msg.album || msg.replayId) || shouldDebounce(msg),
     maxWaitMs: (entry) =>
       entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
-    shouldHoldFlush: hasUnsettledReplayMembers,
+    shouldHoldFlush: (entries) => {
+      const expected = entries.find((entry) => entry.album?.expected)?.album?.expected;
+      return (expected && entries.length <= expected) || hasUnsettledReplayMembers(entries);
+    },
     onFlush: flushTurns((deliveries, createFlush) => {
       const receipts = deliveries.length > 1 ? deliveries.toSorted(byReceipt) : deliveries;
       const lifecycles = receipts.map((entry) => entry.turnAdoptionLifecycle);
@@ -269,13 +278,18 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               await abandon();
               return;
             }
-            const orderedEntries =
-              deliveries.some((entry) => entry.event.revision) &&
-              (deliveries.length > 1 ||
-                (groupHistory?.restoredIngressIds?.length ?? 0) > 1 ||
-                deliveries[0]?.admission.conversation.kind === "direct")
+            const album = deliveries[0]?.album;
+            const orderedEntries = album
+              ? deliveries.filter((entry) => entry.album?.expected === undefined)
+              : deliveries.some((entry) => entry.event.revision) &&
+                  (deliveries.length > 1 ||
+                    (groupHistory?.restoredIngressIds?.length ?? 0) > 1 ||
+                    deliveries[0]?.admission.conversation.kind === "direct")
                 ? await applyBufferedEdits(deliveries)
                 : deliveries;
+            if (album && orderedEntries.every((entry) => entry.album?.index !== undefined)) {
+              orderedEntries.sort((a, b) => (a.album?.index ?? 0) - (b.album?.index ?? 0));
+            }
             const last = orderedEntries.at(-1);
             if (!last) {
               await settle();
@@ -303,6 +317,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                   ({ payload }) =>
                     payload.channelStructuredContext?.filter(
                       (context) =>
+                        (album && context.type === "media") ||
                         context.type === "contact" ||
                         context.type === "contacts" ||
                         context.type === "external_ad_reply",
@@ -311,8 +326,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               message = {
                 ...last,
                 turnAdoptionLifecycle: turnLifecycle,
+                quote: album ? orderedEntries.find((entry) => entry.quote)?.quote : last.quote,
                 payload: {
                   ...last.payload,
+                  ...(album && {
+                    media: orderedEntries[0]?.payload.media,
+                    albumMedia: orderedEntries.flatMap(
+                      ({ payload }) => inboundMedia(payload) ?? [],
+                    ),
+                  }),
                   channelStructuredContext: earlierContext.length
                     ? [...earlierContext, ...(last.payload.channelStructuredContext ?? [])]
                     : last.payload.channelStructuredContext,
@@ -386,7 +408,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     }
     const history = input.turnAdoptionLifecycle?.groupHistory;
     const ids = history?.restoredIngressIds;
-    const key = buildKey(input);
+    const key = input.album
+      ? JSON.stringify([
+          buildKey(input),
+          senderKey(input),
+          Boolean(input.platform.fromMe),
+          Boolean(input.forwarded),
+          input.album.id,
+        ])
+      : buildKey(input);
     let pending = pendingKeys.get(key);
     const replayId =
       ids?.at(-1) ??
@@ -395,7 +425,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       ...input,
       debounceKey: key,
       replayId,
-      debounceMs: replayId ? (history?.replayPollMs ?? 0) : options.resolveDebounceMs(),
+      debounceMs: replayId
+        ? (history?.replayPollMs ?? 0)
+        : input.album
+          ? options.resolveDebounceMs() || 1500
+          : options.resolveDebounceMs(),
     };
     if (
       pending &&
@@ -417,6 +451,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         replayId,
       };
       batch.count++;
+      if (input.album?.expected) {
+        batch.albumSize = input.album.expected + 1;
+      }
       if (ids) {
         batch.members ??= new Set(ids);
       }
@@ -425,8 +462,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       notifyWork();
     }
     await debouncer.enqueue(message);
-    const batch = replayId && pendingKeys.get(key);
-    if (batch && batch.count === batch.members?.size) {
+    const batch = pendingKeys.get(key);
+    if (batch && batch.count === (batch.members?.size ?? batch.albumSize)) {
       await debouncer.flushKey(key);
     }
   };

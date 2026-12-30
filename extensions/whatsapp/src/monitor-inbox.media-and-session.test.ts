@@ -71,6 +71,40 @@ describe("web monitor inbox", () => {
     await listener.close();
   });
 
+  it("delivers linked album photos in order with their caption, apart from a standalone photo", async () => {
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage, { shouldDebounce: () => false });
+    const send = (id: string, message: unknown) => {
+      const key = { id, remoteJid: "999@s.whatsapp.net", fromMe: false };
+      sock.ev.emit("messages.upsert", { type: "notify", messages: [{ key, message }] });
+    };
+    const member = (messageIndex: number) => ({
+      messageAssociation: {
+        associationType: "MEDIA_ALBUM",
+        parentMessageKey: { id: "set" },
+        messageIndex,
+      },
+    });
+    send("set", { albumMessage: { expectedImageCount: 2 } });
+    send("second", { imageMessage: { mimetype: "image/png" }, messageContextInfo: member(1) });
+    send("single", { imageMessage: { caption: "Separate" } });
+    send("first", {
+      associatedChildMessage: {
+        message: { imageMessage: { mimetype: "image/jpeg", caption: "Compare" } },
+      },
+      messageContextInfo: member(0),
+    });
+    await waitForInboundWorkDrained();
+    expect(onMessage.mock.calls.map(([msg]) => msg.payload)).toMatchObject([
+      { body: "Separate" },
+      {
+        body: "Compare",
+        albumMedia: [{ contentType: "image/jpeg" }, { contentType: "image/png" }],
+      },
+    ]);
+    await listener.close();
+  });
+
   it("unwraps ephemeral messages, preserves mentions, and still delivers group pings", async () => {
     const { onMessage, listener } = await runSingleUpsertAndCapture(
       groupUpsert("grp-ephem", "424242@g.us", "888@s.whatsapp.net", {

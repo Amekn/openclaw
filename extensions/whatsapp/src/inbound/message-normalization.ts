@@ -106,7 +106,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       return null;
     }
     let revision: { id: string; message: proto.IMessage | null } | undefined;
-    if (!hasInboundUserContent(msg.message ?? undefined)) {
+    if (!msg.message?.albumMessage && !hasInboundUserContent(msg.message ?? undefined)) {
       const protocol = normalizeMessageContent(msg.message ?? undefined)?.protocolMessage;
       if (!protocol?.key?.id) {
         return null;

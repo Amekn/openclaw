@@ -443,11 +443,12 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       turnAdoptionLifecycle: lifecycle,
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
+      album: inbound.revision ? undefined : enriched.album,
     };
     if (inbound.revision) {
       inboundMessage.wasMentioned =
         mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
-    } else if (inbound.id) {
+    } else if (inbound.id && enriched.album?.expected === undefined) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,
