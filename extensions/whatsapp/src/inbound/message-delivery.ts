@@ -179,12 +179,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     await maybeMarkInboundAsRead(target);
   };
   const messageDebouncer = createWhatsAppInboundMessageDebouncer({
-    resolveDebounceMs: () =>
-      resolveInboundDebounceMs({
-        cfg: options.loadConfig?.() ?? options.cfg,
-        channel: "whatsapp",
-        overrideMs: options.debounceMs,
-      }),
+    resolveDebounceMs: () => {
+      const cfg = options.loadConfig?.() ?? options.cfg;
+      const inbound = cfg.messages?.inbound;
+      if (
+        (options.debounceMs ?? inbound?.byChannel?.whatsapp ?? inbound?.debounceMs) === undefined
+      ) {
+        return undefined;
+      }
+      return resolveInboundDebounceMs({ cfg, channel: "whatsapp", overrideMs: options.debounceMs });
+    },
     onMessage: async (msg) => {
       if (msg.event.revision !== "revoke" || options.receiveGroupRevokes) {
         await options.onMessage(msg);

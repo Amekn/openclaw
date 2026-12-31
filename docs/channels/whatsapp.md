@@ -442,7 +442,7 @@ Set per-chat prompts in the `groups` and `direct` maps. If an account defines it
 See the [WhatsApp configuration reference](/gateway/config-channels#whatsapp) for every field. Fields not covered above:
 
 - `accounts.<id>.enabled`, `accounts.<id>.authDir`, and `enabled`
-- `messages.inbound.debounceMs` and `messages.inbound.byChannel.whatsapp` for inbound batching
+- `messages.inbound.debounceMs` and `messages.inbound.byChannel.whatsapp` for inbound batching. An explicit value also caps the wait for album members. Set it to `0` to deliver each item immediately.
 - `dmHistoryLimit` and the per-DM override `dms.<id>.historyLimit`
 
 ## Related

@@ -1,3 +1,4 @@
+import { normalizeMessageContent } from "baileys";
 import {
   createInboundDebouncer,
   type InboundDebounceCreateParams,
@@ -29,6 +30,7 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
 type BufferedMessage = WhatsAppQueuedInboundMessage & {
   debounceMs: number;
   albumBufferedAt?: number;
+  albumMaxWaitMs?: number;
   replayId?: string;
 };
 
@@ -37,7 +39,7 @@ function byReceipt(a: BufferedMessage, b: BufferedMessage) {
 }
 
 export function createWhatsAppInboundMessageDebouncer(options: {
-  resolveDebounceMs: () => number;
+  resolveDebounceMs: () => number | undefined;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
   shouldDebounce?: (msg: AdmittedWebInboundCallbackMessage) => boolean;
   markRead: (target: WhatsAppReadReceiptTarget | undefined) => Promise<void>;
@@ -236,7 +238,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   };
 
   const debouncer = createInboundDebouncer<BufferedMessage>({
-    debounceMs: options.resolveDebounceMs(),
+    debounceMs: options.resolveDebounceMs() ?? 0,
     resolveDebounceMs: (entry, pending) =>
       !entry.replayId &&
       entry.event.revision &&
@@ -247,9 +249,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
     shouldDebounce: (msg) => Boolean(msg.album || msg.replayId) || shouldDebounce(msg),
     maxWaitMs: (entry) =>
-      entry.replayId || entry.album
+      entry.replayId
         ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs
-        : undefined,
+        : entry.albumMaxWaitMs,
     shouldHoldFlush: async (entries) => {
       const latest = entries.at(-1);
       if (latest?.albumBufferedAt !== undefined && !latest.replayId) {
@@ -264,7 +266,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           backlog?.some(({ payload }) => {
             const pending = asOptionalRecord(asOptionalRecord(payload)?.message);
             const message = asOptionalRecord(pending?.message);
-            return message && latest.album && extractAlbumMember(message)?.id === latest.album.id;
+            if (!message || !latest.album) {
+              return false;
+            }
+            const normalized = normalizeMessageContent(message);
+            const target = normalized?.protocolMessage?.key?.id;
+            return (
+              extractAlbumMember(message, normalized)?.id === latest.album.id ||
+              Boolean(target && entries.some((entry) => entry.event.id === target))
+            );
           }) ?? false
         );
       }
@@ -479,17 +489,25 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const replayId =
       ids?.at(-1) ??
       (history && pending?.members?.has(history.ingressId) ? pending.replayId : undefined);
+    const configured = options.resolveDebounceMs();
+    const heartbeat = input.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs;
     const message: BufferedMessage = {
       ...input,
       debounceKey: key,
       album,
       albumBufferedAt: album ? performance.now() : undefined,
+      albumMaxWaitMs:
+        album && configured !== undefined
+          ? Math.min(configured, heartbeat ?? configured)
+          : album
+            ? heartbeat
+            : undefined,
       replayId,
       debounceMs: replayId
         ? (history?.replayPollMs ?? 0)
         : album
-          ? options.resolveDebounceMs() || 1500
-          : options.resolveDebounceMs(),
+          ? Math.min(configured ?? 1500, heartbeat ?? 1500)
+          : (configured ?? 0),
     };
     if (
       pending &&

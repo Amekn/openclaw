@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import type { HistoryEntry, HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   getComparableIdentityValues,
@@ -166,6 +167,23 @@ export function groupHistoryScope(
         : undefined,
     parts: (entry: HistoryEntry): GroupHistoryPart[] | undefined => {
       const row = sources.get(entry);
+      if (row?.batchedMessages && row.media?.some((item) => item.messageId)) {
+        return row.batchedMessages.map((part) => {
+          const contentType = row.media?.find((item) => item.messageId === part.id)?.contentType;
+          if (!contentType) {
+            return part;
+          }
+          const media = {
+            label: "WhatsApp media",
+            source: "whatsapp",
+            type: "media",
+            payload: { contentType },
+          };
+          return Object.assign({}, part, {
+            structuredContext: [...(part.structuredContext ?? []), media],
+          });
+        });
+      }
       if (!row || row.batchedMessages || !row.forwarded) {
         return row?.batchedMessages;
       }
@@ -220,18 +238,34 @@ export function groupHistoryScope(
 }
 
 export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEntry[] {
-  return saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
-    sender,
-    timestamp,
-    id: parts.at(-1)?.id,
-    media: mediaType ? [{ contentType: mediaType }] : undefined,
-    ...(parts.length > 0 && parts.every((part) => part.forwarded)
-      ? { forwarded: true as const }
-      : {}),
-    ...joinGroupText(parts),
-    batchedMessages: parts.map((part) => ({ ...part })),
-    senderJid: senderIds.find((value) => value.includes("@")),
-  }));
+  return saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => {
+    const media: HistoryMediaEntry[] = [];
+    const restored = parts.map((part) => {
+      const structuredContext = part.structuredContext?.filter((entry) => {
+        if (entry.source !== "whatsapp" || entry.type !== "media" || !part.id) {
+          return true;
+        }
+        const contentType = asOptionalRecord(entry.payload)?.contentType;
+        if (typeof contentType === "string") {
+          media.push({ messageId: part.id, contentType });
+        }
+        return false;
+      });
+      return Object.assign({}, part, { structuredContext });
+    });
+    return {
+      sender,
+      timestamp,
+      id: parts.at(-1)?.id,
+      media: media.length ? media : mediaType ? [{ contentType: mediaType }] : undefined,
+      ...(parts.length > 0 && parts.every((part) => part.forwarded)
+        ? { forwarded: true as const }
+        : {}),
+      ...joinGroupText(restored),
+      batchedMessages: restored,
+      senderJid: senderIds.find((value) => value.includes("@")),
+    };
+  });
 }
 
 type GroupHistoryEdit = {

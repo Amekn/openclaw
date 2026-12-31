@@ -60,11 +60,39 @@ describe("groupHistoryScope readNewerCaption", () => {
           { id: "B", body: "" },
         ],
         media: [
-          { messageId: "A", path: "first" },
-          { messageId: "B", path: "second" },
+          { messageId: "A", path: "first", contentType: "image/jpeg" },
+          { messageId: "B", path: "second", contentType: "image/png" },
         ],
       };
       const histories = new Map([["group", [row]]]);
+      const scope = groupHistoryScope(
+        histories,
+        "group",
+        undefined,
+        [row],
+        [{ entry: row, senderIds: [jid] }],
+      );
+      const restored = restoreGroupHistory({
+        entries: [
+          {
+            sender: row.sender,
+            senderIds: [jid],
+            parts: scope.parts(row)!,
+            mediaType: "image/jpeg, image/png",
+          },
+        ],
+      });
+      await editGroupHistory(
+        new Map([["group", restored]]),
+        "group",
+        { messageId, sender: { jid } },
+        null,
+      );
+      expect(restored[0]?.media).toEqual(
+        messageId === "A"
+          ? [{ messageId: "B", contentType: "image/png" }]
+          : [{ messageId: "A", contentType: "image/jpeg" }],
+      );
       await editGroupHistory(histories, "group", { messageId, sender: { jid } }, null);
       expect(row.media?.map((item) => item.path)).toEqual([messageId === "A" ? "second" : "first"]);
     }
