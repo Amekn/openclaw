@@ -205,6 +205,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -980,7 +981,7 @@ internal fun ChatScreen(
     }
   }
 
-  val headerContent: @Composable (() -> Unit) -> Unit = { dismissDetails ->
+  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
       contextUsage = contextUsage,
@@ -998,6 +999,7 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
+      jumpMenuAction = jumpMenuAction,
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
       waitingForApproval = pendingApproval != null,
@@ -1193,8 +1195,8 @@ internal fun ChatScreen(
       }
     },
     detailsExpanded = detailsExpanded,
-    header = { compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent { detailsExpanded = false }
+    header = { jumpMenuAction, compactHeight, tabletop ->
+      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
@@ -1206,7 +1208,7 @@ internal fun ChatScreen(
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails ->
-        headerContent(dismissDetails)
+        headerContent(null, dismissDetails)
         if (onJumpToLatest != null) {
           TextButton(
             onClick = {
@@ -1714,6 +1716,7 @@ private fun ChatHeader(
   sessionColor: String?,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
+  jumpMenuAction: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
   waitingForApproval: Boolean,
@@ -1851,6 +1854,7 @@ private fun ChatHeader(
         onDismissRequest = { actionsMenuExpanded = false },
         items =
           buildList {
+            if (jumpMenuAction != null) add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), jumpMenuAction))
             add(
               FoldAwareMenuItem(
                 "refresh",
@@ -2004,7 +2008,7 @@ private fun ChatMessageList(
   conversationStatus: @Composable () -> Unit,
   browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
-  header: @Composable (Boolean, Boolean) -> Unit,
+  header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
@@ -2070,6 +2074,24 @@ private fun ChatMessageList(
 
   val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
   val density = LocalDensity.current
+  val listState = readerScroll.listState
+  val touchTarget = ClawTheme.spacing.touchTarget
+  val jumpInset =
+    if (onJumpToLatest == null || detailsExpanded || historyLoading) {
+      null
+    } else {
+      remember(listState, density, touchTarget, timeline, historyPaging.hasNewer) {
+        derivedStateOf {
+          val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
+          val spare = listState.layoutInfo.viewportSize.height - with(density) { touchTarget.roundToPx() }
+          if (spare < 0 || timeline.items.getOrNull(first) is ChatTimelineItem.QuestionPrompt) {
+            null
+          } else {
+            with(density) { minOf(10.dp, spare.toDp()) }
+          }
+        }
+      }.value
+    }
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val minimumHeaderHeight =
@@ -2086,9 +2108,9 @@ private fun ChatMessageList(
     minimumInputHeight = minimumChatInputHeight(),
     minimumHeaderHeight = minimumHeaderHeight,
     minimumReaderHeight = minimumReaderHeight,
-    touchTarget = ClawTheme.spacing.touchTarget,
+    touchTarget = touchTarget,
     modifier = modifier,
-    header = header,
+    header = { compact, tabletop -> header(onJumpToLatest.takeIf { jumpInset == null }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
@@ -2298,10 +2320,10 @@ private fun ChatMessageList(
               }
             }
 
-            if (onJumpToLatest != null && !detailsExpanded) {
+            if (onJumpToLatest != null && jumpInset != null) {
               JumpToLatestButton(
                 onClick = onJumpToLatest,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = jumpInset),
               )
             }
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
