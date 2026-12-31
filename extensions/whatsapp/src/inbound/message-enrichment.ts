@@ -72,7 +72,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  const header = msg.message?.albumMessage;
+  const header = messageProjection[0]?.albumMessage;
   const association =
     msg.message?.messageContextInfo?.messageAssociation ??
     messageProjection[0]?.messageContextInfo?.messageAssociation;
@@ -135,7 +135,7 @@ export async function enrichWhatsAppInboundMessage(params: {
       notice: "[whatsapp attachment unavailable]",
     });
   }
-  if (!mediaPath && !mediaKind && replyContext?.media) {
+  if (!header && !mediaPath && !mediaKind && replyContext?.media) {
     try {
       saveInboundMedia(
         await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes),

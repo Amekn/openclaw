@@ -326,7 +326,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               message = {
                 ...last,
                 turnAdoptionLifecycle: turnLifecycle,
-                quote: album ? orderedEntries.find((entry) => entry.quote)?.quote : last.quote,
                 payload: {
                   ...last.payload,
                   ...(album && {
@@ -378,6 +377,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                     : last.group,
                 event: { ...last.event, isBatched: true },
               };
+            }
+            if (album && !message.quote) {
+              message.quote = deliveries.find((entry) => entry.quote)?.quote;
             }
             await options.onMessage(attachWhatsAppIngressLifecycle(message, turnLifecycle));
             await settle();

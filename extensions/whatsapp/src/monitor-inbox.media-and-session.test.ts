@@ -85,7 +85,10 @@ describe("web monitor inbox", () => {
         messageIndex,
       },
     });
-    send("set", { albumMessage: { expectedImageCount: 2 } });
+    const contextInfo = { stanzaId: "original", quotedMessage: { conversation: "Reference" } };
+    send("set", {
+      ephemeralMessage: { message: { albumMessage: { expectedImageCount: 2, contextInfo } } },
+    });
     send("second", { imageMessage: { mimetype: "image/png" }, messageContextInfo: member(1) });
     send("single", { imageMessage: { caption: "Separate" } });
     send("first", {
@@ -95,6 +98,7 @@ describe("web monitor inbox", () => {
       messageContextInfo: member(0),
     });
     await waitForInboundWorkDrained();
+    expect(onMessage.mock.calls[1]?.[0].quote?.id).toBe("original");
     expect(onMessage.mock.calls.map(([msg]) => msg.payload)).toMatchObject([
       { body: "Separate" },
       {
