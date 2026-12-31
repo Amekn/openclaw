@@ -40,6 +40,7 @@ function byReceipt(a: BufferedMessage, b: BufferedMessage) {
 
 export function createWhatsAppInboundMessageDebouncer(options: {
   resolveDebounceMs: () => number | undefined;
+  pendingAlbumWithdrawals?: (member: WhatsAppQueuedInboundMessage) => ReadonlySet<string>;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
   shouldDebounce?: (msg: AdmittedWebInboundCallbackMessage) => boolean;
   markRead: (target: WhatsAppReadReceiptTarget | undefined) => Promise<void>;
@@ -335,7 +336,13 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 ? await applyBufferedEdits(deliveries)
                 : deliveries;
             const header = album && revised.find((entry) => entry.album?.expected !== undefined);
-            const orderedEntries = album ? revised.filter((entry) => entry !== header) : revised;
+            const withdrawn = album && options.pendingAlbumWithdrawals?.(deliveries[0]!);
+            const orderedEntries = album
+              ? revised.filter(
+                  (entry) =>
+                    entry !== header && !(entry.event.id && withdrawn?.has(entry.event.id)),
+                )
+              : revised;
             if (album && orderedEntries.every((entry) => entry.album?.index !== undefined)) {
               orderedEntries.sort((a, b) => (a.album?.index ?? 0) - (b.album?.index ?? 0));
             }

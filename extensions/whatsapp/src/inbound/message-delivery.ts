@@ -9,6 +9,7 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { isControlCommandMessage } from "openclaw/plugin-sdk/command-detection";
+import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
@@ -179,7 +180,25 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
     await maybeMarkInboundAsRead(target);
   };
+  type PreparedInbound = NonNullable<Awaited<ReturnType<typeof normalizeInboundMessage>>>;
+  type Preparation = ReturnType<typeof createDeferred<PreparedInbound | null | undefined>> & {
+    withdrawal?: PreparedInbound;
+  };
+  const preparedInboundByDurableId = new Map<string, Preparation>();
   const messageDebouncer = createWhatsAppInboundMessageDebouncer({
+    pendingAlbumWithdrawals: (member) => {
+      const ids = new Set<string>();
+      for (const { withdrawal } of preparedInboundByDurableId.values()) {
+        if (
+          withdrawal?.revision &&
+          withdrawal.access.admission.conversation.id === member.admission.conversation.id &&
+          identitiesOverlap(member.platform.sender, withdrawal.sender)
+        ) {
+          ids.add(withdrawal.revision.id);
+        }
+      }
+      return ids;
+    },
     resolveDebounceMs: () => {
       const cfg = options.loadConfig?.() ?? options.cfg;
       const inbound = cfg.messages?.inbound;
@@ -220,9 +239,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         : connectedAtMs - APPEND_RECENT_GRACE_MS;
     return msgTsMs < appendAfterMs;
   };
-
-  type PreparedInbound = NonNullable<Awaited<ReturnType<typeof normalizeInboundMessage>>>;
-  const preparedInboundByDurableId = new Map<string, Promise<PreparedInbound | null | undefined>>();
 
   const resolveApprovalReaction = (msg: WAMessage) =>
     maybeResolveWhatsAppApprovalReaction({
@@ -281,7 +297,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (await resolveApprovalReaction(msg)) {
       return "completed";
     }
-    const prepared = await preparation;
+    const prepared = await preparation?.promise;
     if (prepared === null) {
       return "completed";
     }
@@ -453,7 +469,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         (enriched.album &&
           !enriched.forwarded &&
           enriched.commandBody &&
-          isControlCommandMessage(enriched.commandBody, options.loadConfig?.() ?? options.cfg))
+          (isAbortRequestText(enriched.commandBody) ||
+            isControlCommandMessage(enriched.commandBody, options.loadConfig?.() ?? options.cfg)))
           ? undefined
           : enriched.album,
     };
@@ -528,19 +545,18 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       const id = msg.key?.id;
       const durableId =
         remoteJid && id ? createWhatsAppDurableInboundMessageId({ remoteJid, id }) : undefined;
-      let resolvePrepared: ((inbound: PreparedInbound | null | undefined) => void) | undefined;
+      let preparation: Preparation | undefined;
       if (durableId && !preparedInboundByDurableId.has(durableId)) {
         pruneMapToMaxSize(preparedInboundByDurableId, 999);
-        const prepared = createDeferred<PreparedInbound | null | undefined>();
-        resolvePrepared = prepared.resolve;
-        preparedInboundByDurableId.set(durableId, prepared.promise);
+        preparation = createDeferred<PreparedInbound | null | undefined>();
+        preparedInboundByDurableId.set(durableId, preparation);
       }
       const finishPreparation = (
         inbound: PreparedInbound | null | undefined,
         keepForDrain = false,
       ) => {
-        resolvePrepared?.(inbound);
-        if (!keepForDrain && durableId && resolvePrepared) {
+        preparation?.resolve(inbound);
+        if (!keepForDrain && durableId && preparation) {
           preparedInboundByDurableId.delete(durableId);
         }
       };
@@ -586,7 +602,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           finishPreparation(null);
         } else {
           try {
-            finishPreparation(await normalizeInboundMessage(msg), true);
+            const inbound = await normalizeInboundMessage(msg);
+            if (
+              preparation &&
+              !skipStaleAppend &&
+              inbound?.revision?.message === null &&
+              inbound.access.admission.ingress.admission === "dispatch"
+            ) {
+              preparation.withdrawal = inbound;
+            }
+            finishPreparation(inbound, true);
           } catch (error) {
             finishPreparation(undefined);
             inboundLogger.warn(
