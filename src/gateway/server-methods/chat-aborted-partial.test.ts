@@ -16,6 +16,7 @@ import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcri
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { describeWatchdogStop } from "../../sessions/session-controller.watchdog-error.js";
+import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
@@ -134,11 +135,13 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
 );
 
 it.each([
-  ["part of", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],
-  ["all of", [], "Saved.", []],
+  ["part of", "before", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],
+  ["all of", "before", [], "Saved.", []],
+  ["part of", "after", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],
+  ["all of", "after", [], "Saved.", []],
 ] as const)(
-  "saves a stopped run that already saved %s its text once for display, whole for the model",
-  (_name, tail, modelText, display) =>
+  "saves a stopped run that saved %s its text %s the stop once for display, whole for the model",
+  (_name, when, tail, modelText, display) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const producer = createDeferred<unknown>();
       const run = await armStoppedRun(
@@ -146,7 +149,9 @@ it.each([
         producer.promise,
         undefined,
         (runs, runId) => {
-          runs.retireBuffer(runId, ["saved"]);
+          if (when === "before") {
+            runs.retireBuffer(runId, ["saved"]);
+          }
           runs.updateBuffer(runId, { itemId: "saved", text: "Saved." });
           for (const text of tail) {
             runs.updateBuffer(runId, { itemId: "tail", text });
@@ -155,6 +160,9 @@ it.each([
       );
       try {
         run.stop();
+        if (when === "after") {
+          emitSessionTranscriptUpdate({ target: run.scope, assistantItemIds: ["saved"] });
+        }
         producer.resolve(undefined);
         await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
         const saved = (await loadTranscriptEvents(run.scope)).filter(
