@@ -295,17 +295,10 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   const processDurableInboundMessage = async (
     admission: WhatsAppIngressAdmission,
     lifecycle: WhatsAppIngressLifecycle,
+    preparation: Preparation | undefined,
   ): Promise<"completed" | "deferred"> => {
     const { message: msg, ...context } = admission;
     rememberOwnBaileysMessage(msg);
-    const remoteJid = msg.key?.remoteJid;
-    const id = msg.key?.id;
-    const durableId =
-      remoteJid && id ? createWhatsAppDurableInboundMessageId({ remoteJid, id }) : undefined;
-    const preparation = durableId ? preparedInboundByDurableId.get(durableId) : undefined;
-    if (durableId) {
-      preparedInboundByDurableId.delete(durableId);
-    }
     if (context.skipRecentOutboundEcho === true) {
       return "completed";
     }
@@ -341,7 +334,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       mediaMaxMb: options.mediaMaxMb,
       authDir: options.authDir,
     });
-    if (!enriched) {
+    if (!enriched || preparation?.applied) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
       return "completed";
     }
@@ -505,6 +498,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
     }
     if (inbound.revision) {
+      if (preparation) {
+        preparation.revision = undefined;
+      }
       inboundMessage.wasMentioned = mentionsSelf();
     } else if (inbound.id && enriched.album?.expected === undefined) {
       const messageAdmission = inboundMessage.admission;
@@ -530,9 +526,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
   const durableInboundMonitor = createWhatsAppIngressMonitor({
     queue: durableInboundQueue,
-    dispatch: async (admission, lifecycle) => ({
-      kind: await processDurableInboundMessage(admission, lifecycle),
-    }),
+    dispatch: async (admission, lifecycle) => {
+      const durableId = lifecycle.groupHistory?.ingressId;
+      const preparation = durableId ? preparedInboundByDurableId.get(durableId) : undefined;
+      try {
+        return { kind: await processDurableInboundMessage(admission, lifecycle, preparation) };
+      } finally {
+        if (durableId && preparation && preparedInboundByDurableId.get(durableId) === preparation) {
+          preparedInboundByDurableId.delete(durableId);
+        }
+      }
+    },
     pollIntervalMs: WHATSAPP_INGRESS_DRAIN_INTERVAL_MS,
     onLog: (message) => inboundLogger.warn({ message }, "whatsapp ingress drain"),
     onError: (error) =>
