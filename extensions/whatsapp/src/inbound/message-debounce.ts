@@ -26,6 +26,7 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
 
 type BufferedMessage = WhatsAppQueuedInboundMessage & {
   debounceMs: number;
+  albumBufferedAt?: number;
   replayId?: string;
 };
 
@@ -236,10 +237,20 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
     shouldDebounce: (msg) => Boolean(msg.album || msg.replayId) || shouldDebounce(msg),
     maxWaitMs: (entry) =>
-      entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
+      entry.replayId || entry.album
+        ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs
+        : undefined,
     shouldHoldFlush: (entries) => {
-      const expected = entries.find((entry) => entry.album?.expected)?.album?.expected;
-      return (expected && entries.length <= expected) || hasUnsettledReplayMembers(entries);
+      const latest = entries.at(-1);
+      if (latest?.albumBufferedAt !== undefined && !latest.replayId) {
+        const expected = entries.find((entry) => entry.album?.expected)?.album?.expected;
+        return (
+          expected !== undefined &&
+          entries.length <= expected &&
+          performance.now() - latest.albumBufferedAt < 5 * latest.debounceMs
+        );
+      }
+      return hasUnsettledReplayMembers(entries);
     },
     onFlush: flushTurns((deliveries, createFlush) => {
       const receipts = deliveries.length > 1 ? deliveries.toSorted(byReceipt) : deliveries;
@@ -426,6 +437,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const message: BufferedMessage = {
       ...input,
       debounceKey: key,
+      albumBufferedAt: input.album ? performance.now() : undefined,
       replayId,
       debounceMs: replayId
         ? (history?.replayPollMs ?? 0)

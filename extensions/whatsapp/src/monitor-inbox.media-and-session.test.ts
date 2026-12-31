@@ -92,10 +92,14 @@ describe("web monitor inbox", () => {
     send("second", { imageMessage: { mimetype: "image/png" }, messageContextInfo: member(1) });
     send("single", { imageMessage: { caption: "Separate" } });
     send("first", {
-      associatedChildMessage: {
-        message: { imageMessage: { mimetype: "image/jpeg", caption: "Compare" } },
+      ephemeralMessage: {
+        message: {
+          associatedChildMessage: {
+            message: { imageMessage: { mimetype: "image/jpeg", caption: "Compare" } },
+          },
+          messageContextInfo: member(0),
+        },
       },
-      messageContextInfo: member(0),
     });
     await waitForInboundWorkDrained();
     expect(onMessage.mock.calls[1]?.[0].quote?.id).toBe("original");

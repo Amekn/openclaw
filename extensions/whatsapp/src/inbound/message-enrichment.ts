@@ -75,6 +75,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const header = messageProjection[0]?.albumMessage;
   const association =
     msg.message?.messageContextInfo?.messageAssociation ??
+    msg.message?.ephemeralMessage?.message?.messageContextInfo?.messageAssociation ??
     messageProjection[0]?.messageContextInfo?.messageAssociation;
   const parentId = association?.parentMessageKey?.id;
   const album =
