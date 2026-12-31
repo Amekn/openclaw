@@ -583,6 +583,30 @@ console.log(createRequire(import.meta.url)("fixture-pkg"));
 });
 
 it.skipIf(process.platform === "win32")(
+  "uses an explicit unmarked checkout with a shared slot name below the install floor",
+  () => {
+    const root = tempDirs.make("openclaw-tooling-explicit-");
+    const fixture = createToolingDependencyFixture(root);
+    isolateGitConfig(fixture, root);
+    fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root, 0);
+    copyFileSync(
+      "scripts/lib/pnpm-lockfile-documents.mjs",
+      join(fixture.checkout, "scripts/lib/pnpm-lockfile-documents.mjs"),
+    );
+    const lock = "lockfileVersion: '9.0'\n";
+    writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), lock);
+    const explicit = join(root, "shared-pr-tooling-0123456789abcdef");
+    renameSync(fixture.tooling, explicit);
+    mkdirSync(join(explicit, "node_modules/.pnpm"), { recursive: true });
+    writeFileSync(join(explicit, "node_modules/.pnpm/lock.yaml"), lock);
+    fixture.env.OPENCLAW_PR_TOOLING_ROOT = explicit;
+    const result = expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(result.stderr).toContain(`tooling root ${explicit}`);
+    expect(existsSync(join(explicit, ".openclaw-shared-tooling"))).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "publishes private files under umask 0002 and replaces a rejected donor without modifying it",
   () => {
     const root = tempDirs.make("openclaw-tooling-umask-");
@@ -730,6 +754,28 @@ console.log(findPublishedTooling({
     expect(readFileSync(rejected, "utf8")).toBe(lock);
     expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${published}\n`);
     discover(replacement);
+    let peer = replacement;
+    for (const [index, part] of ["pointer", "admin", "backlink"].entries()) {
+      const peerAdmin = execFileSync("git", ["-C", peer, "rev-parse", "--absolute-git-dir"], {
+        encoding: "utf8",
+        env: fixture.env,
+      }).trim();
+      const metadata =
+        part === "pointer"
+          ? join(peer, ".git")
+          : part === "admin"
+            ? peerAdmin
+            : join(peerAdmin, "gitdir");
+      const mode = part === "admin" ? 0o775 : 0o664;
+      chmodSync(metadata, mode);
+      git("config", "openclaw.pr.toolingRoot", index === 0 ? peer : published);
+      const next = publish();
+      expect(next).toBe(`${published}-${index + 2}`);
+      expect(lstatSync(metadata).mode & 0o777).toBe(mode);
+      expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${peer}\n`);
+      discover(next);
+      peer = next;
+    }
   },
 );
 
@@ -834,8 +880,10 @@ syncBuiltinESMExports();
     expect(failedCleanup.stderr).toContain("simulated worktree add failure");
     const retained = stages();
     expect(retained).toHaveLength(1);
-    expect(failedCleanup.stderr).toContain(
-      `tooling cleanup failed; stage retained at ${join(root, retained[0])}: fixture removal refused`,
-    );
+    for (const stage of retained) {
+      expect(failedCleanup.stderr).toContain(
+        `tooling cleanup failed; stage retained at ${join(root, stage)}: fixture removal refused`,
+      );
+    }
   },
 );

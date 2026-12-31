@@ -65,11 +65,14 @@ preflight stops before allocating a runner:
 - **Tight disk headroom (<8 GiB free on the tooling/staging volume):** Cold shared
   tooling installation refuses before running `pnpm install`. Reuse a matching
   installed full checkout via `OPENCLAW_PR_TOOLING_ROOT`, free space (`scripts/pr gc`),
-  or run `pnpm check:changed` locally and let hosted PR CI run the broad suite.
+  or run `pnpm check:changed` from a checkout with working dependencies. A code-only
+  checkout without access to installed tooling cannot run that check. If publication
+  is authorized, hosted PR CI can run the broad suite on the published branch.
 - **Authorization refusal before dispatch (`403`, read-only credentials, or broker auth failure):**
   Stop immediately instead of retrying the same host. Refresh broker authentication
   (`crabbox login --url https://crabbox.openclaw.ai`) or push the verified branch to a
-  PR so hosted PR CI runs after local `pnpm check:changed` passes.
+  PR only if publication is authorized. Run local `pnpm check:changed` from a checkout
+  with working dependencies; hosted PR CI runs on the published branch.
 
 ### Explicit Testbox proof
 

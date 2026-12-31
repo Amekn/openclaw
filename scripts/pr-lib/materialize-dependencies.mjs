@@ -23,6 +23,30 @@ import { isDeepStrictEqual } from "node:util";
 
 export const publishedToolingOption = "--published-tooling";
 
+function ownedPhysicalPath(path, directory = true) {
+  const stat = lstatSync(path);
+  return (
+    (directory ? stat.isDirectory() : stat.isFile()) &&
+    stat.uid === process.getuid() &&
+    (stat.mode & 0o022) === 0 &&
+    realpathSync(path) === path
+  );
+}
+
+export function hasSafePublishedGitMetadata(
+  candidate,
+  admin,
+  commonDir,
+  physical = ownedPhysicalPath,
+) {
+  return (
+    dirname(admin) === join(commonDir, "worktrees") &&
+    physical(admin) &&
+    physical(join(candidate, ".git"), false) &&
+    physical(join(admin, "gitdir"), false)
+  );
+}
+
 export function findPublishedTooling({
   canonical,
   commonDir = join(canonical, ".git"),
@@ -99,13 +123,7 @@ export function findPublishedTooling({
     if (!withinBudget()) {
       throw new Error("Published tooling discovery budget exhausted");
     }
-    const stat = lstatSync(path);
-    return (
-      (directory ? stat.isDirectory() : stat.isFile()) &&
-      stat.uid === process.getuid() &&
-      (stat.mode & 0o022) === 0 &&
-      realpathSync(path) === path
-    );
+    return ownedPhysicalPath(path, directory);
   };
   const read = (directory, args) => {
     if (!withinBudget()) {
@@ -263,12 +281,7 @@ export function findPublishedTooling({
         const admin = read(candidate, ["rev-parse", "--absolute-git-dir"]);
         const pointer = join(candidate, ".git");
         const back = join(admin, "gitdir");
-        if (
-          dirname(admin) !== join(canonical, ".git/worktrees") ||
-          !physical(admin) ||
-          !physical(pointer, false) ||
-          !physical(back, false)
-        ) {
+        if (!hasSafePublishedGitMetadata(candidate, admin, join(canonical, ".git"), physical)) {
           continue;
         }
         const link = readFileSync(pointer, "utf8").trim();

@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   assertDependencyInstallSpace,
   findPublishedTooling,
+  hasSafePublishedGitMetadata,
 } from "../pr-lib/materialize-dependencies.mjs";
 import { resolveConfiguredModulesDir } from "./local-check-runtime.mts";
 
@@ -227,17 +228,26 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       const matches = (directory) => {
         const installed = join(directory, "node_modules/.pnpm/lock.yaml");
         try {
+          const marker = join(directory, sharedMarker);
           if (
             dirname(directory) === parent &&
-            /^shared-pr-tooling-[a-f0-9]{16}(?:-[1-9]\d*)?$/.test(basename(directory))
+            /^shared-pr-tooling-[a-f0-9]{16}(?:-[1-9]\d*)?$/.test(basename(directory)) &&
+            lstatSync(marker, { throwIfNoEntry: false })
           ) {
+            const admin = git(directory, ["rev-parse", "--absolute-git-dir"]);
+            if (
+              admin.status !== 0 ||
+              !hasSafePublishedGitMetadata(directory, admin.stdout.trim(), commonDir)
+            ) {
+              return false;
+            }
             for (const path of [
               directory,
               join(directory, "node_modules"),
               dirname(installed),
               installed,
               join(directory, "pnpm-lock.yaml"),
-              join(directory, sharedMarker),
+              marker,
             ]) {
               const stat = lstatSync(path);
               if (

@@ -242,6 +242,11 @@ const git = (args) => {
   }
   if (command === 'worktree' && rest[0] === 'repair') {
     assert.ok(fs.existsSync(rest[1]));
+    const admin = join(repo, '.git/worktrees', rest[1].split('/').at(-1));
+    const pointer = join(rest[1], '.git');
+    fs.mkdirSync(admin, {recursive:true});
+    fs.writeFileSync(pointer, 'gitdir: ' + admin + '\\n');
+    fs.writeFileSync(join(admin, 'gitdir'), pointer + '\\n');
     return '';
   }
   if (command === 'worktree' && rest[0] === 'remove') {
