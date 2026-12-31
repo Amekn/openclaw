@@ -700,6 +700,23 @@ fs.linkSync(${JSON.stringify(store)}, "node_modules/.pnpm/lock.yaml");
       return selected;
     };
     const published = publish();
+    const switchDependencies = (contents: string) => {
+      writeFileSync(join(fixture.checkout, "pnpm-lock.yaml"), contents);
+      writeFileSync(store, contents);
+      git("commit", "-qm", "switch dependencies", "--", "pnpm-lock.yaml");
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+    };
+    switchDependencies("lockfileVersion: '8.0'\n");
+    const other = publish();
+    expect(other).not.toBe(published);
+    const marker = join(published, ".openclaw-shared-tooling");
+    const receipt = readFileSync(marker);
+    writeFileSync(marker, "");
+    switchDependencies(lock);
+    fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root, 0);
+    expect(publish()).toBe(published);
+    fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root);
+    writeFileSync(marker, receipt);
     const admin = execFileSync("git", ["-C", published, "rev-parse", "--absolute-git-dir"], {
       encoding: "utf8",
       env: fixture.env,
@@ -754,6 +771,15 @@ console.log(findPublishedTooling({
     expect(readFileSync(rejected, "utf8")).toBe(lock);
     expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${published}\n`);
     discover(replacement);
+    if (capability.status === 0) {
+      git("update-ref", "-d", "refs/remotes/origin/main");
+      fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root, 0);
+      git("config", "openclaw.pr.toolingRoot", published);
+      expect(publish()).toBe(replacement);
+      discover(replacement);
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root);
+    }
     let peer = replacement;
     for (const [index, part] of ["pointer", "admin", "backlink"].entries()) {
       const peerAdmin = execFileSync("git", ["-C", peer, "rev-parse", "--absolute-git-dir"], {
@@ -775,6 +801,27 @@ console.log(findPublishedTooling({
       expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${peer}\n`);
       discover(next);
       peer = next;
+    }
+    const scope = join(peer, "node_modules/@types");
+    mkdirSync(scope);
+    chmodSync(scope, 0o775);
+    git("config", "openclaw.pr.toolingRoot", published);
+    const safe = publish();
+    expect(safe).toBe(`${published}-5`);
+    expect(lstatSync(scope).mode & 0o777).toBe(0o775);
+    discover(safe);
+    const pointer = join(safe, ".git");
+    const original = readFileSync(pointer);
+    const mismatched = readFileSync(join(published, ".git"));
+    try {
+      writeFileSync(pointer, mismatched);
+      git("config", "openclaw.pr.toolingRoot", published);
+      const reciprocal = publish();
+      expect(reciprocal).toBe(`${published}-6`);
+      writeFileSync(pointer, mismatched);
+      discover(reciprocal);
+    } finally {
+      writeFileSync(pointer, original);
     }
   },
 );

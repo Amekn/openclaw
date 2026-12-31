@@ -31,6 +31,7 @@ export function findPublishedTooling(options: {
   direct?: string;
   matches?: (directory: string) => boolean;
   sourceLock?: string | Buffer;
+  manifests?: readonly string[];
   workspaces?: readonly string[];
   deadline?: bigint;
 }): string | undefined;

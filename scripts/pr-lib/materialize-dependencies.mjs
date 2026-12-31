@@ -54,7 +54,18 @@ export function findPublishedTooling({
   key,
   matches,
   sourceLock,
-  workspaces = [],
+  manifests = [],
+  workspaces = manifests.flatMap((source) => {
+    const manifest = JSON.parse(source);
+    return [
+      manifest.name,
+      ...Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })
+        .filter(
+          ([, specifier]) => typeof specifier === "string" && specifier.startsWith("workspace:"),
+        )
+        .map(([name]) => name),
+    ].filter((name) => typeof name === "string");
+  }),
   direct,
   deadline = process.hrtime.bigint() + 30_000_000_000n,
 }) {

@@ -225,15 +225,14 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       const lock = readFileSync(lockPath, "utf8");
       const dependencies = pnpmLockfileDocuments(lock).dependencies;
       const parent = dirname(canonical);
+      const publication = (directory) =>
+        dirname(directory) === parent &&
+        /^shared-pr-tooling-[a-f0-9]{16}(?:-[1-9]\d*)?$/.test(basename(directory)) &&
+        lstatSync(join(directory, sharedMarker), { throwIfNoEntry: false });
       const matches = (directory) => {
         const installed = join(directory, "node_modules/.pnpm/lock.yaml");
         try {
-          const marker = join(directory, sharedMarker);
-          if (
-            dirname(directory) === parent &&
-            /^shared-pr-tooling-[a-f0-9]{16}(?:-[1-9]\d*)?$/.test(basename(directory)) &&
-            lstatSync(marker, { throwIfNoEntry: false })
-          ) {
+          if (publication(directory)) {
             const admin = git(directory, ["rev-parse", "--absolute-git-dir"]);
             if (
               admin.status !== 0 ||
@@ -247,7 +246,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
               dirname(installed),
               installed,
               join(directory, "pnpm-lock.yaml"),
-              marker,
+              join(directory, sharedMarker),
             ]) {
               const stat = lstatSync(path);
               if (
@@ -268,24 +267,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         }
       };
       if (!matches(root)) {
-        const base = git(checkout, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
-        const revision = base.stdout.trim();
-        if (base.status !== 0 || !revision) {
-          throw new Error(
-            "Cannot resolve common base with refs/remotes/origin/main to verify pnpm-lock.yaml. Run `git fetch origin main` in the canonical checkout, run `pnpm install --frozen-lockfile` in this checkout, or set OPENCLAW_PR_TOOLING_ROOT to an installed full checkout matching this lockfile.",
-          );
-        }
-        const sourceLock = git(canonical, ["show", `${revision}:pnpm-lock.yaml`]);
-        if (sourceLock.status !== 0) {
-          throw new Error(
-            `Cannot read pnpm-lock.yaml at base commit ${revision}. Fetch missing Git objects (\`git fetch origin main\`), run \`pnpm install --frozen-lockfile\` in this checkout, or set OPENCLAW_PR_TOOLING_ROOT to an installed full checkout matching this lockfile.`,
-          );
-        }
-        if (sourceLock.stdout !== lock) {
-          throw new Error(
-            `Changed lockfile requires an independently installed checkout (working pnpm-lock.yaml differs from ${revision.slice(0, 12)} on refs/remotes/origin/main). If this branch did not modify pnpm-lock.yaml, run \`git fetch origin main\` and retry; otherwise run \`pnpm install --frozen-lockfile\` in this checkout or set OPENCLAW_PR_TOOLING_ROOT to an installed full checkout matching this lockfile.`,
-          );
-        }
         // One shared install per dependency set: checkouts on different main bases reuse
         // each other's install instead of creating a new full install on every switch.
         const keyed = join(
@@ -294,13 +275,28 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           `${sharedPrefix}${createHash("sha256").update(`${canonical}\0${dependencies}`).digest("hex").slice(0, 16)}`,
         );
         const slot = (n) => (n === 0 ? keyed : `${keyed}-${n}`);
+        const marker = (root === keyed || root.startsWith(`${keyed}-`)) && publication(root);
+        const recovering =
+          marker &&
+          (marker.size > 0 ||
+            statSync(join(root, "node_modules/.pnpm/lock.yaml"), {
+              throwIfNoEntry: false,
+            })?.isFile());
+        const manifests = ["package.json", "packages/markdown-core/package.json"].flatMap(
+          (name) => {
+            const path = join(checkout, name);
+            return statSync(path, { throwIfNoEntry: false })?.isFile()
+              ? [readFileSync(path, "utf8")]
+              : [];
+          },
+        );
+        const findRegistered = () =>
+          findPublishedTooling({ canonical, git, sourceLock: lock, manifests });
         const findPublished = (direct) =>
-          findPublishedTooling({ canonical, commonDir, git, key: keyed, matches, direct });
-        const findPublishedOrCheckSpace = (directory) => {
-          const ready = findPublished();
-          if (ready) {
-            return ready;
-          }
+          recovering
+            ? findRegistered()
+            : findPublishedTooling({ canonical, commonDir, git, key: keyed, matches, direct });
+        const checkSpace = (directory) => {
           try {
             assertDependencyInstallSpace(directory);
           } catch (error) {
@@ -313,6 +309,28 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           return undefined;
         };
         const prepareShared = () => {
+          const base = git(checkout, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
+          const revision = base.stdout.trim();
+          if (base.status !== 0 || !revision) {
+            throw new Error(
+              "Cannot resolve common base with refs/remotes/origin/main to verify pnpm-lock.yaml. Run `git fetch origin main` in the canonical checkout, run `pnpm install --frozen-lockfile` in this checkout, or set OPENCLAW_PR_TOOLING_ROOT to an installed full checkout matching this lockfile.",
+            );
+          }
+          const sourceLock = git(canonical, ["show", `${revision}:pnpm-lock.yaml`]);
+          if (sourceLock.status !== 0) {
+            throw new Error(
+              `Cannot read pnpm-lock.yaml at base commit ${revision}. Fetch missing Git objects (\`git fetch origin main\`), run \`pnpm install --frozen-lockfile\` in this checkout, or set OPENCLAW_PR_TOOLING_ROOT to an installed full checkout matching this lockfile.`,
+            );
+          }
+          if (sourceLock.stdout !== lock) {
+            throw new Error(
+              `Changed lockfile requires an independently installed checkout (working pnpm-lock.yaml differs from ${revision.slice(0, 12)} on refs/remotes/origin/main). If this branch did not modify pnpm-lock.yaml, run \`git fetch origin main\` and retry; otherwise run \`pnpm install --frozen-lockfile\` in this checkout or set OPENCLAW_PR_TOOLING_ROOT to an installed full checkout matching this lockfile.`,
+            );
+          }
+          const ready = (!recovering && findPublished()) || checkSpace(parent);
+          if (ready) {
+            return ready;
+          }
           let previousUmask;
           if (process.platform !== "win32") {
             try {
@@ -365,7 +383,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
             }
             try {
               qualify(staging);
-              const peer = findPublishedOrCheckSpace(staging);
+              const peer = findPublished() ?? checkSpace(staging);
               if (peer) {
                 remove(staging);
                 return peer;
@@ -516,7 +534,7 @@ console.log(JSON.stringify({ platform: process.platform, arch: process.arch, mod
             }
           }
         };
-        root = findPublishedOrCheckSpace(parent) ?? prepareShared();
+        root = findRegistered() ?? prepareShared();
         if (requested && !process.env.OPENCLAW_PR_TOOLING_ROOT) {
           const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
           if (selected.status !== 0) {

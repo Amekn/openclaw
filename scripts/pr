@@ -1535,12 +1535,6 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     const lockEntry = compatible && remaining() > 0
       ? git(canonical, ["--no-lazy-fetch", "ls-tree", "-z", revision, "--", "pnpm-lock.yaml"], Math.max(1, remaining()), "SIGKILL") : "";
     if (/^(100644|100755) blob [a-f0-9]{40}\tpnpm-lock\.yaml\0$/.test(lockEntry)) {
-      const workspaces = verifiedManifests.flatMap((source) => {
-        const manifest = JSON.parse(source);
-        return [manifest.name, ...Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })
-          .filter(([, specifier]) => typeof specifier === "string" && specifier.startsWith("workspace:"))
-          .map(([name]) => name)].filter((name) => typeof name === "string");
-      });
       const sourceLock = execFileSync(gitBinary, ["--no-lazy-fetch", "-C", canonical, "show", `${revision}:pnpm-lock.yaml`], {
         timeout: Math.max(1, remaining()), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
       });
@@ -1548,7 +1542,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
         if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("Dependency destination changed during discovery.");
       };
       assertFresh();
-      const published = findPublishedTooling({ canonical, sourceLock, workspaces, deadline: automaticDeadline, git: (cwd, args) =>
+      const published = findPublishedTooling({ canonical, sourceLock, manifests: verifiedManifests, deadline: automaticDeadline, git: (cwd, args) =>
         spawnSync(gitBinary, ["-C", cwd, ...args], {
           encoding: "utf8", timeout: Math.max(1, Math.min(10_000, remaining())), killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
         }), matches: (candidate) => {
