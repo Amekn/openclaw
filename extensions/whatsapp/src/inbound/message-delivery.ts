@@ -8,6 +8,7 @@ import {
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { isControlCommandMessage } from "openclaw/plugin-sdk/command-detection";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
@@ -447,7 +448,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       turnAdoptionLifecycle: lifecycle,
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
-      album: inbound.revision ? undefined : enriched.album,
+      album:
+        inbound.revision ||
+        (enriched.album &&
+          !enriched.forwarded &&
+          enriched.commandBody &&
+          isControlCommandMessage(enriched.commandBody, options.loadConfig?.() ?? options.cfg))
+          ? undefined
+          : enriched.album,
     };
     if (inbound.revision) {
       inboundMessage.wasMentioned =
