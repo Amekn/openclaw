@@ -1769,6 +1769,7 @@ test(
       "entities",
       "execa",
       "hosted-git-info",
+      "iconv-lite",
       "import-meta-resolve",
       "ipaddr.js",
       "jiti",
@@ -2493,6 +2494,10 @@ test(
     const marker = join(requested, "interrupted");
     writeFileSync(join(publisher.path, "interrupted"), "old");
     api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const cleanup = publisher.discard();
+    succeeded(cleanup);
+    assert.equal(cleanup.stdout, "false");
+    assert.deepEqual(kinds(), ["install"]);
     const launch = (defer) =>
       f.run(
         "/bin/bash",
@@ -3417,7 +3422,7 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
     reading = { bsize: 1n, bavail: BigInt(floor - 1), bfree: BigInt(floor * 2) };
     assert.throws(
       () => assertDependencyInstallSpace("synthetic-installation"),
-      /Insufficient disk space.*8\.00 GiB|Insufficient disk space.*7\.99 GiB|Insufficient disk space.*GiB.*scripts\/pr gc.*OPENCLAW_PR_TOOLING_ROOT/,
+      /Insufficient disk space.*8\.00 GiB.*scripts\/pr gc.*OPENCLAW_PR_TOOLING_ROOT/,
     );
     reading = { bsize: 4096n, bavail: BigInt(floor / 4096) };
     assertDependencyInstallSpace("synthetic-installation");
@@ -3426,6 +3431,24 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
     syncBuiltinESMExports();
   }
 });
+
+test(
+  "a concurrent publication discards only the losing stage and transition",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { stage, requested, kinds } = await replayFixture(t);
+    const winner = stage("a");
+    const loser = stage("b");
+    const before = identity(winner.path);
+    winner.publish();
+    loser.publish();
+    assert.equal(existsSync(loser.path), false);
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(kinds(), []);
+    loser.release();
+    winner.release();
+  },
+);
 
 test(
   "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",
@@ -3460,7 +3483,7 @@ test(
     assert.equal(repeatDiscard.status, 0, repeatDiscard.stderr);
     assert.equal(repeatDiscard.stdout, "false");
 
-    rmSync(foreign.path, { recursive: true });
+    renameSync(foreign.path, foreign.path + "-original");
     mkdirSync(foreign.path, { mode: 0o700 });
     const tampered = foreign.discard();
     assert.equal(tampered.status, 1);

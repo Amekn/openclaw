@@ -1088,6 +1088,7 @@ export function stageDependencyCache(lock, entry, anchor) {
 export function publishDependencyCache(lock, stage, entry, anchor) {
   const context = ledger(lock);
   if (holdDependencyCache(lock, entry, anchor)) {
+    discardDependencyCacheStage(lock, stage, anchor);
     return;
   }
   if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
@@ -1119,19 +1120,13 @@ export function discardDependencyCacheStage(lock, stage, anchor) {
   ) {
     throw new Error("Frozen dependency stage belongs to a different anchor");
   }
-  const present = lstatSync(stage, { throwIfNoEntry: false });
-  if (present) {
-    if (unrecordedStage(row)) {
-      directory(stage);
-      rmdirSync(stage);
-    } else {
-      const identity = directory(stage);
-      if (!rowMatches(row, "", identity)) {
-        throw new Error("PR dependency stage identity changed");
-      }
-      rmSync(stage, { recursive: true });
-    }
+  if (!lstatSync(stage, { throwIfNoEntry: false })) {
+    return false;
   }
+  if (!rowMatches(row, "", directory(stage))) {
+    throw new Error("PR dependency stage identity changed");
+  }
+  rmSync(stage, { recursive: true });
   transaction(context, () => {
     context.db
       .prepare("DELETE FROM dependency_transitions WHERE path = ? AND kind = 'install'")

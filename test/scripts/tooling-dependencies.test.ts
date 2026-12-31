@@ -631,6 +631,10 @@ if (process.argv[2] === "exec") {
   process.exit(r.status ?? 1);
 }
 fs.cpSync(${JSON.stringify(modules)}, "node_modules", { recursive: true });
+for (const name of ["tsx", "fixture-pkg", "private-pkg"]) {
+  fs.renameSync("node_modules/" + name, "node_modules/.pnpm/" + name);
+  fs.symlinkSync(".pnpm/" + name, "node_modules/" + name);
+}
 fs.chmodSync("node_modules", 0o775);
 fs.chmodSync("node_modules/.pnpm", 0o775);
 fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
@@ -646,7 +650,7 @@ fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
         "-c",
         'umask 0002 && exec "$1" "$2" --help',
         "sh",
-        process.execPath,
+        "node",
         join(fixture.checkout, "scripts", "crabbox-wrapper.mjs"),
       ],
       {
@@ -676,6 +680,25 @@ fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
       const mode = lstatSync(target).mode & 0o7777;
       expect(mode & 0o022, `${target} mode=${mode.toString(8)}`).toBe(0);
     }
+    git("config", "--unset", "openclaw.pr.toolingRoot");
+    const discovered = execFileSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { findPublishedTooling } from "./scripts/pr-lib/materialize-dependencies.mjs";
+console.log(findPublishedTooling({
+  canonical: process.argv[1],
+  sourceLock: readFileSync(process.argv[1] + "/pnpm-lock.yaml"),
+  git: (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8" }),
+}));`,
+        fixture.checkout,
+      ],
+      { encoding: "utf8", env: fixture.env },
+    );
+    expect(discovered.trim()).toBe(published);
   },
 );
 

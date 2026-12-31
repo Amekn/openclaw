@@ -182,7 +182,7 @@ export function findPublishedTooling({
             isGroupOrWorldWritableOwned(store, true)
           ) {
             console.error(
-              `Skipping shared tooling ${candidate}: group/world-writable permissions fail strict ownership checks (recreate or run chmod -R go-w to reuse).`,
+              `Skipping shared tooling ${candidate}: group/world-writable permissions fail strict ownership checks (rebuild from trusted source using the shared tooling publisher).`,
             );
           }
           continue;

@@ -287,10 +287,11 @@ volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowa
 and 4 GiB reserve. Frozen installs check before exporting a stage and again
 immediately before pnpm. At each checkpoint the wrapper first tries to hold
 the matching entry under the metadata lock. If another wrapper published it
-during export, or if a late capacity check, install error, or signal aborts the
-stage before publication, the wrapper immediately discards its unpublished stage
-directory and removes its own `install` transition record under the metadata lock
-so rejected stages do not strand gigabytes on disk.
+during export or installation, or if a late capacity check or install fails,
+the wrapper discards its own unpublished stage and `install` transition under
+the metadata lock. A stage already renamed to its keyed entry keeps its
+transition until registration or recovery. Signals retain the normal process
+termination behavior; collection replays interrupted stages.
 Shared-tooling replacements check before creating their checkout and again
 before pnpm, enforce non-group/world-writable modes (`0o022` stripped on owner
 files and worktree metadata) so Linux hosts with default `umask 0002` reuse the

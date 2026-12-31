@@ -289,7 +289,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
             const remove = (directory) => {
               const removed = git(canonical, ["worktree", "remove", "--force", directory], 600_000);
               if (removed.status !== 0) {
-                const listed = git(canonical, ["worktree", "list", "--porcelain", "-z"], 30_000);
+                const listed = git(canonical, ["worktree", "list", "--porcelain", "-z"]);
                 const registered =
                   listed.status === 0 &&
                   listed.stdout.split("\0").some((entry) => entry === `worktree ${directory}`);
