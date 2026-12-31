@@ -182,7 +182,7 @@ export function findPublishedTooling({
             isGroupOrWorldWritableOwned(store, true)
           ) {
             console.error(
-              `Skipping shared tooling ${candidate}: group/world-writable permissions fail strict ownership checks (rebuild from trusted source using the shared tooling publisher).`,
+              `Skipping shared tooling ${candidate}: group/world-writable permissions fail strict ownership checks (run OPENCLAW_PR_TOOLING_ROOT="<rejected-path>" node scripts/crabbox-wrapper.mjs --help in a trusted checkout without node_modules to publish a replacement).`,
             );
           }
           continue;

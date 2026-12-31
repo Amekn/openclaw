@@ -1115,7 +1115,7 @@ export function discardDependencyCacheStage(cache, stage, anchor) {
       .prepare("SELECT * FROM dependency_transitions WHERE path = ? AND kind = 'install'")
       .get(stage);
     if (!row) {
-      return;
+      return undefined;
     }
     if (
       row.anchor_path !== anchor.path ||
@@ -1125,7 +1125,7 @@ export function discardDependencyCacheStage(cache, stage, anchor) {
       throw new Error("Frozen dependency stage belongs to a different anchor");
     }
     if (!lstatSync(stage, { throwIfNoEntry: false })) {
-      return;
+      return undefined;
     }
     const current = directory(stage);
     if (!rowMatches(row, "", current)) {

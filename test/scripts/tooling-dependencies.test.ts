@@ -583,7 +583,7 @@ console.log(createRequire(import.meta.url)("fixture-pkg"));
 });
 
 it.skipIf(process.platform === "win32")(
-  "tightens shared tooling modes under umask 0002 so strict ownership checks accept reuse",
+  "publishes private files under umask 0002 and replaces a rejected donor without modifying it",
   () => {
     const root = tempDirs.make("openclaw-tooling-umask-");
     const fixture = createToolingDependencyFixture(root);
@@ -600,7 +600,9 @@ it.skipIf(process.platform === "win32")(
     cpSync(join(fixture.tooling, "node_modules"), modules, { recursive: true });
     chmodSync(modules, 0o775);
     chmodSync(join(modules, ".pnpm"), 0o775);
-    chmodSync(join(modules, ".pnpm/lock.yaml"), 0o664);
+    const store = join(modules, ".pnpm/lock.yaml");
+    chmodSync(store, 0o664);
+    const storeInode = lstatSync(store).ino;
     fixture.writePackage("tsx", staleSource, "0.0.0-stale");
     writeFileSync(
       join(fixture.tooling, "node_modules/.pnpm/lock.yaml"),
@@ -637,32 +639,43 @@ for (const name of ["tsx", "fixture-pkg", "private-pkg"]) {
 }
 fs.chmodSync("node_modules", 0o775);
 fs.chmodSync("node_modules/.pnpm", 0o775);
-fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
+fs.unlinkSync("node_modules/.pnpm/lock.yaml");
+fs.linkSync(${JSON.stringify(store)}, "node_modules/.pnpm/lock.yaml");
 `,
     );
     chmodSync(pnpm, 0o755);
     delete fixture.env.OPENCLAW_PR_TOOLING_ROOT;
     fixture.env.PATH = bin + delimiter + process.env.PATH;
 
-    const result = spawnSync(
-      "/bin/sh",
-      [
-        "-c",
-        'umask 0002 && exec "$1" "$2" --help',
-        "sh",
-        "node",
-        join(fixture.checkout, "scripts", "crabbox-wrapper.mjs"),
-      ],
-      {
-        cwd: root,
-        env: fixture.env,
-        encoding: "utf8",
-        timeout: 30_000,
-      },
-    );
-    expect(result, result.stderr).toMatchObject({ status: 0, stdout: "qualified bootstrap OK\n" });
-    expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
-    const published = git("config", "--get", "openclaw.pr.toolingRoot");
+    const publish = () => {
+      const result = spawnSync(
+        "/bin/sh",
+        [
+          "-c",
+          'umask 0002 && exec "$1" "$2" --help',
+          "sh",
+          "node",
+          join(fixture.checkout, "scripts", "crabbox-wrapper.mjs"),
+        ],
+        {
+          cwd: root,
+          env: fixture.env,
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(result, result.stderr).toMatchObject({
+        status: 0,
+        stdout: "qualified bootstrap OK\n",
+      });
+      expect(existsSync(join(fixture.checkout, "node_modules"))).toBe(false);
+      expect(lstatSync(store).ino).toBe(storeInode);
+      expect(lstatSync(store).mode & 0o777).toBe(0o664);
+      const selected = git("config", "--get", "openclaw.pr.toolingRoot");
+      expect(lstatSync(join(selected, "node_modules/.pnpm/lock.yaml")).ino).not.toBe(storeInode);
+      return selected;
+    };
+    const published = publish();
     const admin = execFileSync("git", ["-C", published, "rev-parse", "--absolute-git-dir"], {
       encoding: "utf8",
       env: fixture.env,
@@ -681,17 +694,18 @@ fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
       expect(mode & 0o022, `${target} mode=${mode.toString(8)}`).toBe(0);
     }
     const capability = spawnSync("git", ["--no-lazy-fetch", "--version"], { env: fixture.env });
-    if (capability.status === 129) {
-      return;
-    }
-    expect(capability.status).toBe(0);
-    git("config", "--unset", "openclaw.pr.toolingRoot");
-    const discovered = execFileSync(
-      "node",
-      [
-        "--input-type=module",
-        "-e",
-        `import { spawnSync } from "node:child_process";
+    const discover = (expected: string) => {
+      if (capability.status === 129) {
+        return;
+      }
+      expect(capability.status).toBe(0);
+      git("config", "--unset", "openclaw.pr.toolingRoot");
+      const discovered = execFileSync(
+        "node",
+        [
+          "--input-type=module",
+          "-e",
+          `import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { findPublishedTooling } from "./scripts/pr-lib/materialize-dependencies.mjs";
 console.log(findPublishedTooling({
@@ -699,11 +713,23 @@ console.log(findPublishedTooling({
   sourceLock: readFileSync(process.argv[1] + "/pnpm-lock.yaml"),
   git: (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8" }),
 }));`,
-        fixture.checkout,
-      ],
-      { encoding: "utf8", env: fixture.env },
-    );
-    expect(discovered.trim()).toBe(published);
+          fixture.checkout,
+        ],
+        { encoding: "utf8", env: fixture.env },
+      );
+      expect(discovered.trim()).toBe(expected);
+    };
+    discover(published);
+    const rejected = join(published, "node_modules/.pnpm/lock.yaml");
+    chmodSync(rejected, 0o664);
+    const before = lstatSync(rejected);
+    git("config", "openclaw.pr.toolingRoot", published);
+    const replacement = publish();
+    expect(replacement).toBe(`${published}-1`);
+    expect(lstatSync(rejected)).toMatchObject({ ino: before.ino, mode: before.mode });
+    expect(readFileSync(rejected, "utf8")).toBe(lock);
+    expect(git("worktree", "list", "--porcelain")).toContain(`worktree ${published}\n`);
+    discover(replacement);
   },
 );
 
@@ -775,8 +801,41 @@ exec ${JSON.stringify(realGit)} "$@"
     fixture.env.OPENCLAW_PR_GIT = fakeGit;
     const failedAdd = expectRun(fixture, 1, "");
     expect(failedAdd.stderr).toContain("Cannot prepare shared tooling");
-    expect(
-      readdirSync(root).filter((name) => name.startsWith("shared-pr-tooling-staging-")),
-    ).toEqual([]);
+    const stages = () =>
+      readdirSync(root).filter((name) => name.startsWith("shared-pr-tooling-staging-"));
+    expect(stages()).toEqual([]);
+
+    const denyCleanup = join(root, "deny-cleanup.mjs");
+    writeFileSync(
+      denyCleanup,
+      `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const remove = fs.rmSync;
+fs.rmSync = (path, options) => {
+  if (path.startsWith(${JSON.stringify(join(root, "shared-pr-tooling-staging-"))})) {
+    throw new Error("fixture removal refused");
+  }
+  return remove(path, options);
+};
+syncBuiltinESMExports();
+`,
+    );
+    const failedCleanup = spawnSync(
+      "node",
+      ["--import", denyCleanup, join(fixture.checkout, "scripts/crabbox-wrapper.mjs"), "--help"],
+      {
+        cwd: root,
+        env: fixture.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+    expect(failedCleanup.status).toBe(1);
+    expect(failedCleanup.stderr).toContain("simulated worktree add failure");
+    const retained = stages();
+    expect(retained).toHaveLength(1);
+    expect(failedCleanup.stderr).toContain(
+      `tooling cleanup failed; stage retained at ${join(root, retained[0])}: fixture removal refused`,
+    );
   },
 );

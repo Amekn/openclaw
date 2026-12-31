@@ -141,7 +141,8 @@ installation before launch, leaving the old donor untouched. Installations are k
 by checkout and dependency set (`shared-pr-tooling-<hash>` beside the canonical
 checkout), so switching back to a known set reuses its installation. Each one is a full
 dependency tree and is never removed automatically. A stale installation (lost
-`node_modules` or installed lockfile) is left in place and a verified replacement is published
+`node_modules`, missing installed lockfile, or unsafe write permissions) is left
+in place and a verified replacement is published
 to the next free numbered slot (`<path>-1`, `<path>-2`, ...), which later launches reuse. The
 `.openclaw-shared-tooling` marker's modification time records when an installation was last
 selected, not whether a command still uses it: a running watcher keeps the installation it
@@ -293,6 +294,13 @@ the directory outside that lock while its operation lease protects the stage,
 then clears the matching `install` transition under lock. A stage already renamed to its keyed entry keeps its
 transition until registration or recovery. Signals retain the normal process
 termination behavior; collection replays interrupted stages.
+If automatic discovery rejects a group-writable published lockfile, run
+`OPENCLAW_PR_TOOLING_ROOT="<rejected-path>" node scripts/crabbox-wrapper.mjs --help`
+from a trusted checkout without `node_modules` and with the matching main-ancestry
+lockfile. The publisher skips the unsafe sibling, reuses a qualified peer or
+publishes into the next free slot. It never repairs the old donor in place.
+Hard-linked files needing permission changes are copied privately first.
+
 Shared-tooling replacements check before creating their checkout and again
 before pnpm, enforce non-group/world-writable modes (`0o022` stripped on owner
 files and worktree metadata) so Linux hosts with default `umask 0002` reuse the

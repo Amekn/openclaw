@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  constants,
+  copyFileSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -40,7 +42,14 @@ function tightenOwnedPermissions(target) {
     }
     const mode = stat.mode & 0o7777;
     if ((mode & 0o022) !== 0 && (stat.isDirectory() || stat.isFile())) {
-      chmodSync(current, mode & ~0o022);
+      if (stat.isFile() && stat.nlink > 1) {
+        const copy = join(dirname(current), `.openclaw-private-${randomUUID()}`);
+        copyFileSync(current, copy, constants.COPYFILE_EXCL);
+        chmodSync(copy, mode & ~0o022);
+        renameSync(copy, current);
+      } else {
+        chmodSync(current, mode & ~0o022);
+      }
     }
     if (stat.isDirectory()) {
       for (const entry of readdirSync(current)) {
@@ -214,9 +223,32 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       );
       const lock = readFileSync(lockPath, "utf8");
       const dependencies = pnpmLockfileDocuments(lock).dependencies;
+      const parent = dirname(canonical);
       const matches = (directory) => {
         const installed = join(directory, "node_modules/.pnpm/lock.yaml");
         try {
+          if (
+            dirname(directory) === parent &&
+            /^shared-pr-tooling-[a-f0-9]{16}(?:-[1-9]\d*)?$/.test(basename(directory))
+          ) {
+            for (const path of [
+              directory,
+              join(directory, "node_modules"),
+              dirname(installed),
+              installed,
+              join(directory, "pnpm-lock.yaml"),
+              join(directory, sharedMarker),
+            ]) {
+              const stat = lstatSync(path);
+              if (
+                stat.uid !== process.getuid() ||
+                stat.isSymbolicLink() ||
+                (stat.mode & 0o022) !== 0
+              ) {
+                return false;
+              }
+            }
+          }
           return (
             statSync(installed, { throwIfNoEntry: false })?.isFile() &&
             pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies === dependencies
@@ -246,7 +278,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         }
         // One shared install per dependency set: checkouts on different main bases reuse
         // each other's install instead of creating a new full install on every switch.
-        const parent = dirname(canonical);
         const keyed = join(
           parent,
           // Keyed by checkout too, so another clone in the same parent never adopts this one's install.
@@ -299,7 +330,13 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
                   dirname(directory) === parent &&
                   basename(directory).startsWith(`${sharedPrefix}staging-`)
                 ) {
-                  rmSync(directory, { recursive: true, force: true });
+                  try {
+                    rmSync(directory, { recursive: true, force: true });
+                  } catch (error) {
+                    console.error(
+                      `[${consumer}] tooling cleanup failed; stage retained at ${directory}: ${error.message}`,
+                    );
+                  }
                   return;
                 }
                 console.error(
