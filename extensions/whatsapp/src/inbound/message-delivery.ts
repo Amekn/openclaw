@@ -23,6 +23,7 @@ import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
+import { getWhatsAppChannelRuntime } from "../runtime.js";
 import { formatError } from "../session.js";
 import {
   createWhatsAppDurableInboundQueue,
@@ -33,6 +34,7 @@ import {
   type WhatsAppIngressLifecycle,
   type WhatsAppReadReceiptTarget,
 } from "./durable-receive.js";
+import { extractMentionedJids, extractText, projectWhatsAppInboundMessage } from "./extract.js";
 import type { WhatsAppGroupMetadataCacheOwner } from "./group-metadata-cache.js";
 import {
   createWhatsAppInboundMessageDebouncer,
@@ -182,22 +184,35 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   };
   type PreparedInbound = NonNullable<Awaited<ReturnType<typeof normalizeInboundMessage>>>;
   type Preparation = ReturnType<typeof createDeferred<PreparedInbound | null | undefined>> & {
-    withdrawal?: PreparedInbound;
+    revision?: PreparedInbound;
+    applied?: boolean;
   };
   const preparedInboundByDurableId = new Map<string, Preparation>();
   const messageDebouncer = createWhatsAppInboundMessageDebouncer({
-    pendingAlbumWithdrawals: (member) => {
-      const ids = new Set<string>();
-      for (const { withdrawal } of preparedInboundByDurableId.values()) {
+    applyPendingAlbumRevisions: (member, apply) => {
+      for (const preparation of preparedInboundByDurableId.values()) {
+        const inbound = preparation.revision;
         if (
-          withdrawal?.revision &&
-          withdrawal.access.admission.conversation.id === member.admission.conversation.id &&
-          identitiesOverlap(member.platform.sender, withdrawal.sender)
+          !inbound?.revision ||
+          preparation.applied ||
+          inbound.access.admission.conversation.id !== member.admission.conversation.id
         ) {
-          ids.add(withdrawal.revision.id);
+          continue;
         }
+        const { id, message } = inbound.revision;
+        const projection = projectWhatsAppInboundMessage(message ?? undefined);
+        const body = extractText(projection) ?? "";
+        const jids = extractMentionedJids(projection);
+        preparation.applied = apply({
+          admission: inbound.access.admission,
+          event: { id, revision: message ? "edit" : "revoke" },
+          payload: { body, commandBody: body },
+          platform: { sender: inbound.sender, senderJid: inbound.participantJid },
+          group: jids ? { mentions: { jids } } : undefined,
+          wasMentioned:
+            jids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false,
+        });
       }
-      return ids;
     },
     resolveDebounceMs: () => {
       const cfg = options.loadConfig?.() ?? options.cfg;
@@ -309,7 +324,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
     const readReceipt = buildReadReceiptTarget(inbound);
     const deliveryReadReceipt = inbound.access.isSelfChat ? undefined : readReceipt;
-    if (context.skipStaleAppend === true) {
+    if (context.skipStaleAppend === true || preparation?.applied) {
       await maybeMarkNonSelfChatReadReceipt(inbound, readReceipt);
       return "completed";
     }
@@ -464,19 +479,33 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       turnAdoptionLifecycle: lifecycle,
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
-      album:
-        inbound.revision ||
-        (enriched.album &&
-          !enriched.forwarded &&
-          enriched.commandBody &&
-          (isAbortRequestText(enriched.commandBody) ||
-            isControlCommandMessage(enriched.commandBody, options.loadConfig?.() ?? options.cfg)))
-          ? undefined
-          : enriched.album,
+      album: inbound.revision ? undefined : enriched.album,
     };
+    const mentionsSelf = () =>
+      mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+    if (inboundMessage.album && !enriched.forwarded && enriched.commandBody) {
+      const cfg = options.loadConfig?.() ?? options.cfg;
+      const text = enriched.commandBody;
+      if (
+        isAbortRequestText(text) ||
+        isControlCommandMessage(text, cfg) ||
+        (inbound.group &&
+          mentionsSelf() &&
+          text.includes("/") &&
+          (await getWhatsAppChannelRuntime().commands.hasExecutableCommand?.(text, cfg, {
+            channel: "whatsapp",
+            groupContext: {
+              Provider: "whatsapp",
+              ChatType: "group",
+              To: inboundMessage.platform.recipientJid,
+            },
+          })))
+      ) {
+        inboundMessage.album = undefined;
+      }
+    }
     if (inbound.revision) {
-      inboundMessage.wasMentioned =
-        mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+      inboundMessage.wasMentioned = mentionsSelf();
     } else if (inbound.id && enriched.album?.expected === undefined) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
@@ -603,13 +632,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         } else {
           try {
             const inbound = await normalizeInboundMessage(msg);
-            if (
-              preparation &&
-              !skipStaleAppend &&
-              inbound?.revision?.message === null &&
-              inbound.access.admission.ingress.admission === "dispatch"
-            ) {
-              preparation.withdrawal = inbound;
+            if (preparation && !skipStaleAppend && inbound?.revision) {
+              preparation.revision = inbound;
             }
             finishPreparation(inbound, true);
           } catch (error) {

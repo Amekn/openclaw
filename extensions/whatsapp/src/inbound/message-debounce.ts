@@ -27,6 +27,13 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   receiveOrder?: number;
 };
 
+type BufferedRevision = Pick<
+  WhatsAppQueuedInboundMessage,
+  "admission" | "event" | "payload" | "quote" | "group" | "wasMentioned"
+> & {
+  platform: Pick<WhatsAppQueuedInboundMessage["platform"], "sender" | "senderJid">;
+};
+
 type BufferedMessage = WhatsAppQueuedInboundMessage & {
   debounceMs: number;
   albumBufferedAt?: number;
@@ -40,7 +47,10 @@ function byReceipt(a: BufferedMessage, b: BufferedMessage) {
 
 export function createWhatsAppInboundMessageDebouncer(options: {
   resolveDebounceMs: () => number | undefined;
-  pendingAlbumWithdrawals?: (member: WhatsAppQueuedInboundMessage) => ReadonlySet<string>;
+  applyPendingAlbumRevisions?: (
+    member: WhatsAppQueuedInboundMessage,
+    apply: (entry: BufferedRevision) => boolean,
+  ) => void;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
   shouldDebounce?: (msg: AdmittedWebInboundCallbackMessage) => boolean;
   markRead: (target: WhatsAppReadReceiptTarget | undefined) => Promise<void>;
@@ -72,11 +82,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const admission = msg.admission;
     return `${admission.accountId}:${admission.conversation.id}`;
   };
-  const isHistoryOnlyEdit = (msg: AdmittedWebInboundCallbackMessage): boolean =>
+  const isHistoryOnlyEdit = (msg: BufferedRevision): boolean =>
     Boolean(msg.event.revision) && msg.wasMentioned === false;
   const matchesBufferedEdit = (
     original: WhatsAppQueuedInboundMessage,
-    edit: WhatsAppQueuedInboundMessage,
+    edit: BufferedRevision,
   ): boolean =>
     !original.event.revision &&
     Boolean(edit.event.id) &&
@@ -87,50 +97,56 @@ export function createWhatsAppInboundMessageDebouncer(options: {
 
   const applyBufferedEdits = async (entries: BufferedMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
-    for (const entry of entries) {
-      if (!entry.event.revision) {
-        messages.push(entry);
-        continue;
-      }
+    const apply = (entry: BufferedRevision) => {
       const id = entry.event.id;
       const index = messages.findIndex((msg) => matchesBufferedEdit(msg, entry));
       const original = messages[index];
-      if (original && id && entry.admission.ingress.admission === "dispatch") {
-        if (entry.event.revision === "revoke") {
-          messages.splice(index, 1);
-          cacheInboundMessageEdit(
-            original.admission.accountId,
-            original.platform.chatJid,
-            id,
-            null,
-          );
-          continue;
-        }
-        original.payload =
-          original.album && !entry.payload.media?.path
-            ? {
-                ...original.payload,
-                body: entry.payload.body,
-                commandBody: entry.payload.commandBody,
-              }
-            : entry.payload;
-        original.quote = entry.quote ?? (original.album ? original.quote : undefined);
-        if (original.admission.conversation.kind === "group") {
-          original.group = {
-            ...original.group,
-            mentions: entry.group?.mentions,
-            mentionText: isHistoryOnlyEdit(entry)
-              ? ""
-              : (entry.payload.commandBody ?? entry.payload.body),
-          };
-        }
-        cacheInboundMessageEdit(original.admission.accountId, original.platform.chatJid, id, {
-          body: entry.payload.body,
-          participant: entry.platform.senderJid,
-        });
-      } else if (!entry.replayId && entry.admission.conversation.kind === "group") {
+      if (!original || !id || entry.admission.ingress.admission !== "dispatch") {
+        return false;
+      }
+      if (entry.event.revision === "revoke") {
+        messages.splice(index, 1);
+        cacheInboundMessageEdit(original.admission.accountId, original.platform.chatJid, id, null);
+        return true;
+      }
+      original.payload =
+        original.album && !entry.payload.media?.path
+          ? {
+              ...original.payload,
+              body: entry.payload.body,
+              commandBody: entry.payload.commandBody,
+            }
+          : entry.payload;
+      original.quote = entry.quote ?? (original.album ? original.quote : undefined);
+      if (original.admission.conversation.kind === "group") {
+        original.group = {
+          ...original.group,
+          mentions: entry.group?.mentions,
+          mentionText: isHistoryOnlyEdit(entry)
+            ? ""
+            : (entry.payload.commandBody ?? entry.payload.body),
+        };
+      }
+      cacheInboundMessageEdit(original.admission.accountId, original.platform.chatJid, id, {
+        body: entry.payload.body,
+        participant: entry.platform.senderJid,
+      });
+      return true;
+    };
+    for (const entry of entries) {
+      if (!entry.event.revision) {
+        messages.push(entry);
+      } else if (
+        !apply(entry) &&
+        !entry.replayId &&
+        entry.admission.conversation.kind === "group"
+      ) {
         await options.onMessage(entry);
       }
+    }
+    const member = entries[0];
+    if (member?.album) {
+      options.applyPendingAlbumRevisions?.(member, apply);
     }
     return messages;
   };
@@ -329,20 +345,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
             }
             const album = deliveries[0]?.album;
             const revised =
-              deliveries.some((entry) => entry.event.revision) &&
-              (deliveries.length > 1 ||
-                (groupHistory?.restoredIngressIds?.length ?? 0) > 1 ||
-                deliveries[0]?.admission.conversation.kind === "direct")
+              album ||
+              (deliveries.some((entry) => entry.event.revision) &&
+                (deliveries.length > 1 ||
+                  (groupHistory?.restoredIngressIds?.length ?? 0) > 1 ||
+                  deliveries[0]?.admission.conversation.kind === "direct"))
                 ? await applyBufferedEdits(deliveries)
                 : deliveries;
             const header = album && revised.find((entry) => entry.album?.expected !== undefined);
-            const withdrawn = album && options.pendingAlbumWithdrawals?.(deliveries[0]!);
-            const orderedEntries = album
-              ? revised.filter(
-                  (entry) =>
-                    entry !== header && !(entry.event.id && withdrawn?.has(entry.event.id)),
-                )
-              : revised;
+            const orderedEntries = album ? revised.filter((entry) => entry !== header) : revised;
             if (album && orderedEntries.every((entry) => entry.album?.index !== undefined)) {
               orderedEntries.sort((a, b) => (a.album?.index ?? 0) - (b.album?.index ?? 0));
             }
