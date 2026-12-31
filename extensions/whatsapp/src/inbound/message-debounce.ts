@@ -240,15 +240,19 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       entry.replayId || entry.album
         ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs
         : undefined,
-    shouldHoldFlush: (entries) => {
+    shouldHoldFlush: async (entries) => {
       const latest = entries.at(-1);
       if (latest?.albumBufferedAt !== undefined && !latest.replayId) {
         const expected = entries.find((entry) => entry.album?.expected)?.album?.expected;
-        return (
+        if (
           expected !== undefined &&
           entries.length <= expected &&
           performance.now() - latest.albumBufferedAt < 5 * latest.debounceMs
-        );
+        ) {
+          return true;
+        }
+        const backlog = await latest.turnAdoptionLifecycle?.readLaneBacklog?.();
+        return Boolean(backlog?.length);
       }
       return hasUnsettledReplayMembers(entries);
     },
