@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { AgentHarnessAttemptParamsV2 } from "../../agent-harness-runtime.js";
+import { SessionManager } from "../../agent-sessions.js";
 import { resolveStorePath, upsertSessionEntry } from "../../session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../session-transcript-runtime.js";
 import { appendSqliteSessionTranscriptEventForTest } from "../../sqlite-runtime-testing.js";
@@ -57,6 +58,14 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
     (await readVisibleSessionTranscriptMessageEntries(scope)).map(({ message }) => message);
   return {
     messages,
+    modelTexts: async () =>
+      (await SessionManager.openModelContextAsync(scope))
+        .buildSessionContext()
+        .messages.flatMap((message) =>
+          message.role === "assistant"
+            ? message.content.flatMap((block) => (block.type === "text" ? [block.text] : []))
+            : [],
+        ),
     rows: async () => {
       const tools: string[] = [];
       const number = (id: string) => {
@@ -143,6 +152,15 @@ export function registerTurnHistoryContract<T extends object>(
       "assistant:SHORT ANSWER",
     ]);
     expect(result.assistantTexts.at(-1)).toMatch(/SHORT ANSWER$/u);
+  });
+
+  it("shows an answer once, and gives it to the model once, when only a tool follows", async () => {
+    await harness.run(async ({ say, tool }) => {
+      await say("ANSWER");
+      await tool("t1");
+    });
+    expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:ANSWER", "call:1", "result:1"]);
+    expect(await harness.modelTexts()).toEqual(["ANSWER"]);
   });
 
   it("keeps finished work when the turn is stopped", async () => {

@@ -325,7 +325,9 @@ export class AgentsApiMessageProjection {
         {
           ...assistant,
           ...(unsaved.length < finals.length
-            ? { openclawDisplayContent: remainder ? [{ type: "text", text: remainder }] : [] }
+            ? remainder
+              ? { openclawDisplayContent: [{ type: "text", text: remainder }] }
+              : { openclawDisplayContent: [], excludeFromContext: true }
             : {}),
           idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
         },
