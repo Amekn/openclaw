@@ -184,10 +184,13 @@ export class TranscriptRowWindow {
     } else if (gap && gap.top < view.top - near && gap.bottom > view.bottom + near) {
       let top = gap.top;
       let index = end;
-      while (index < tail && top < view.top) {
+      while (index < tail && top + this.#size(rows[index]!) <= view.top) {
         top += this.#size(rows[index++]!);
       }
-      start = Math.max(0, index - 1);
+      start = index;
+      while (index < tail && top < view.bottom) {
+        top += this.#size(rows[index++]!);
+      }
       end = index;
     } else if (gap && gap.top < view.bottom + near) {
       direction = "down";
