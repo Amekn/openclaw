@@ -3,10 +3,12 @@ import {
   type InboundDebounceCreateParams,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import { toWhatsappJid } from "../targets-runtime.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
+import { extractAlbumMember } from "./extract.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import {
   groupText,
@@ -51,6 +53,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       replayId?: string;
       members?: Set<string>;
       albumSize?: number;
+      albumMembers?: Map<string, BufferedMessage>;
     }
   >();
   const activeFlushes = new Set<Promise<void>>();
@@ -100,8 +103,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           );
           continue;
         }
-        original.payload = entry.payload;
-        original.quote = entry.quote;
+        original.payload =
+          original.album && !entry.payload.media?.path
+            ? {
+                ...original.payload,
+                body: entry.payload.body,
+                commandBody: entry.payload.commandBody,
+              }
+            : entry.payload;
+        original.quote = entry.quote ?? (original.album ? original.quote : undefined);
         if (original.admission.conversation.kind === "group") {
           original.group = {
             ...original.group,
@@ -243,16 +253,20 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     shouldHoldFlush: async (entries) => {
       const latest = entries.at(-1);
       if (latest?.albumBufferedAt !== undefined && !latest.replayId) {
-        const expected = entries.find((entry) => entry.album?.expected)?.album?.expected;
         if (
-          expected !== undefined &&
-          entries.length <= expected &&
+          entries.some((entry) => entry.album?.expected) &&
           performance.now() - latest.albumBufferedAt < 5 * latest.debounceMs
         ) {
           return true;
         }
         const backlog = await latest.turnAdoptionLifecycle?.readLaneBacklog?.();
-        return Boolean(backlog?.length);
+        return (
+          backlog?.some(({ payload }) => {
+            const pending = asOptionalRecord(asOptionalRecord(payload)?.message);
+            const message = asOptionalRecord(pending?.message);
+            return message && latest.album && extractAlbumMember(message)?.id === latest.album.id;
+          }) ?? false
+        );
       }
       return hasUnsettledReplayMembers(entries);
     },
@@ -294,14 +308,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               return;
             }
             const album = deliveries[0]?.album;
-            const orderedEntries = album
-              ? deliveries.filter((entry) => entry.album?.expected === undefined)
-              : deliveries.some((entry) => entry.event.revision) &&
-                  (deliveries.length > 1 ||
-                    (groupHistory?.restoredIngressIds?.length ?? 0) > 1 ||
-                    deliveries[0]?.admission.conversation.kind === "direct")
+            const revised =
+              deliveries.some((entry) => entry.event.revision) &&
+              (deliveries.length > 1 ||
+                (groupHistory?.restoredIngressIds?.length ?? 0) > 1 ||
+                deliveries[0]?.admission.conversation.kind === "direct")
                 ? await applyBufferedEdits(deliveries)
                 : deliveries;
+            const header = album && revised.find((entry) => entry.album?.expected !== undefined);
+            const orderedEntries = album ? revised.filter((entry) => entry !== header) : revised;
             if (album && orderedEntries.every((entry) => entry.album?.index !== undefined)) {
               orderedEntries.sort((a, b) => (a.album?.index ?? 0) - (b.album?.index ?? 0));
             }
@@ -346,7 +361,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                   ...(album && {
                     media: orderedEntries[0]?.payload.media,
                     albumMedia: orderedEntries.flatMap(
-                      ({ payload }) => inboundMedia(payload) ?? [],
+                      ({ event, payload }) => inboundMedia(payload, event.id) ?? [],
                     ),
                   }),
                   channelStructuredContext: earlierContext.length
@@ -393,8 +408,16 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 event: { ...last.event, isBatched: true },
               };
             }
-            if (album && !message.quote) {
-              message.quote = deliveries.find((entry) => entry.quote)?.quote;
+            if (album) {
+              message.quote ??= header?.quote ?? orderedEntries.find((entry) => entry.quote)?.quote;
+              const headerMentions = header?.group?.mentions?.jids;
+              if (headerMentions?.length) {
+                const jids = new Set([...headerMentions, ...(message.group?.mentions?.jids ?? [])]);
+                message.group = {
+                  ...message.group,
+                  mentions: { ...message.group?.mentions, jids: [...jids] },
+                };
+              }
             }
             await options.onMessage(attachWhatsAppIngressLifecycle(message, turnLifecycle));
             await settle();
@@ -425,15 +448,33 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     }
     const history = input.turnAdoptionLifecycle?.groupHistory;
     const ids = history?.restoredIngressIds;
-    const key = input.album
-      ? JSON.stringify([
-          buildKey(input),
-          senderKey(input),
-          Boolean(input.platform.fromMe),
-          Boolean(input.forwarded),
-          input.album.id,
-        ])
-      : buildKey(input);
+    const targetId = input.event.id;
+    let original: BufferedMessage | undefined;
+    if (input.event.revision && targetId) {
+      for (const batch of pendingKeys.values()) {
+        const candidate = batch.albumMembers?.get(targetId);
+        if (
+          candidate &&
+          buildKey(candidate) === buildKey(input) &&
+          matchesBufferedEdit(candidate, input)
+        ) {
+          original = candidate;
+          break;
+        }
+      }
+    }
+    const album = original?.album ?? input.album;
+    const key =
+      original?.debounceKey ??
+      (input.album
+        ? JSON.stringify([
+            buildKey(input),
+            senderKey(input),
+            Boolean(input.platform.fromMe),
+            Boolean(input.forwarded),
+            input.album.id,
+          ])
+        : buildKey(input));
     let pending = pendingKeys.get(key);
     const replayId =
       ids?.at(-1) ??
@@ -441,11 +482,12 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const message: BufferedMessage = {
       ...input,
       debounceKey: key,
-      albumBufferedAt: input.album ? performance.now() : undefined,
+      album,
+      albumBufferedAt: album ? performance.now() : undefined,
       replayId,
       debounceMs: replayId
         ? (history?.replayPollMs ?? 0)
-        : input.album
+        : album
           ? options.resolveDebounceMs() || 1500
           : options.resolveDebounceMs(),
     };
@@ -469,8 +511,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         replayId,
       };
       batch.count++;
-      if (input.album?.expected) {
-        batch.albumSize = input.album.expected + 1;
+      if (input.album && input.event.id) {
+        (batch.albumMembers ??= new Map()).set(input.event.id, message);
+        if (input.album.expected) {
+          batch.albumSize = input.album.expected + 1;
+        }
       }
       if (ids) {
         batch.members ??= new Set(ids);
@@ -481,7 +526,12 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     }
     await debouncer.enqueue(message);
     const batch = pendingKeys.get(key);
-    if (batch && batch.count === (batch.members?.size ?? batch.albumSize)) {
+    if (
+      batch &&
+      (batch.members
+        ? batch.count === batch.members.size
+        : batch.albumSize && batch.albumMembers?.size === batch.albumSize)
+    ) {
       await debouncer.flushKey(key);
     }
   };

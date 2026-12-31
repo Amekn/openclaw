@@ -199,10 +199,19 @@ export function groupHistoryScope(
           return entry.body;
         }
         entry.structuredContext = source.structuredContext;
+        if (source.batchedMessages && entry.media) {
+          entry.media = entry.media.filter((item) =>
+            item.messageId
+              ? source.batchedMessages?.some((part) => part.id === item.messageId)
+              : source.id === entry.messageId,
+          );
+          if (!entry.media.length) {
+            delete entry.media;
+          }
+        }
         if (source.batchedMessages && source.id !== entry.messageId) {
           entry.messageId = source.id;
           entry.timestamp = source.timestamp;
-          delete entry.media;
         }
         return renderGroupHistoryBody(source);
       };
@@ -246,6 +255,11 @@ function matchesGroupHistoryEdit(
   );
 }
 
+function withoutWithdrawnMedia(row: GroupHistoryEntry, messageId: string) {
+  const media = row.media?.filter((item) => (item.messageId ?? row.id) !== messageId);
+  return media?.length ? media : undefined;
+}
+
 export async function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -281,9 +295,7 @@ export async function editGroupHistory(
       editGroupHistoryEntry(row, messageId, replacement);
     } else {
       const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
-      if (row.id === messageId) {
-        delete row.media;
-      }
+      row.media = withoutWithdrawnMedia(row, messageId);
       row.batchedMessages = siblings;
       Object.assign(row, joinGroupText(siblings));
       const last = siblings.at(-1);
@@ -363,6 +375,7 @@ export function snapshotGroupHistory(
           ...row,
           ...lastSibling,
           ...joinGroupText(siblings),
+          media: withoutWithdrawnMedia(row, messageId),
           batchedMessages: siblings,
         })
       : entries.toSpliced(rowIndex, 1);

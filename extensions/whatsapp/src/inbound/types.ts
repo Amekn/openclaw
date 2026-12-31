@@ -142,12 +142,16 @@ export type WebInboundCallbackMessage = {
   };
 };
 
-export function inboundMedia({ media, albumMedia }: WebInboundCallbackMessage["payload"]) {
+export function inboundMedia(
+  { media, albumMedia }: WebInboundCallbackMessage["payload"],
+  messageId?: string,
+) {
   return (
     albumMedia ??
     (media
       ? [
           {
+            ...(messageId ? { messageId } : {}),
             path: media.path,
             url: media.url ?? media.path,
             contentType: media.type,

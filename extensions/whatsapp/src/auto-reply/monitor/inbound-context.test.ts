@@ -48,6 +48,28 @@ describe("restoreGroupHistory", () => {
 describe("groupHistoryScope readNewerCaption", () => {
   const jid = "15550002222@s.whatsapp.net";
 
+  it("keeps the other album photo when either member is withdrawn", async () => {
+    for (const messageId of ["A", "B"]) {
+      const row: GroupHistoryEntry = {
+        sender: "Alice",
+        senderJid: jid,
+        id: "B",
+        body: "",
+        batchedMessages: [
+          { id: "A", body: "" },
+          { id: "B", body: "" },
+        ],
+        media: [
+          { messageId: "A", path: "first" },
+          { messageId: "B", path: "second" },
+        ],
+      };
+      const histories = new Map([["group", [row]]]);
+      await editGroupHistory(histories, "group", { messageId, sender: { jid } }, null);
+      expect(row.media?.map((item) => item.path)).toEqual([messageId === "A" ? "second" : "first"]);
+    }
+  });
+
   async function captionAfterWithdrawal(
     parts: GroupHistoryEntry["batchedMessages"],
     forwarded: boolean,

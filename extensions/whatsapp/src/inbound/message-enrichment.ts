@@ -1,4 +1,4 @@
-import { proto, type WAMessage, type WASocket } from "baileys";
+import type { proto, WAMessage, WASocket } from "baileys";
 import {
   formatInboundMediaUnavailableText,
   formatLocationText,
@@ -8,6 +8,7 @@ import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
+  extractAlbumMember,
   extractContactContext,
   extractExternalAdReplyContext,
   extractLocationData,
@@ -73,23 +74,17 @@ export async function enrichWhatsAppInboundMessage(params: {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
   const header = messageProjection[0]?.albumMessage;
-  const association =
-    msg.message?.messageContextInfo?.messageAssociation ??
-    msg.message?.ephemeralMessage?.message?.messageContextInfo?.messageAssociation ??
-    messageProjection[0]?.messageContextInfo?.messageAssociation;
-  const parentId = association?.parentMessageKey?.id;
+  const member =
+    mediaKind === "image" || mediaKind === "video"
+      ? extractAlbumMember(msg.message, messageProjection[0])
+      : undefined;
   const album =
     header && msg.key.id
       ? {
           id: msg.key.id,
           expected: (header.expectedImageCount ?? 0) + (header.expectedVideoCount ?? 0),
         }
-      : parentId &&
-          (mediaKind === "image" || mediaKind === "video") &&
-          proto.MessageAssociation.fromObject({ associationType: association.associationType })
-            .associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM
-        ? { id: parentId, index: association.messageIndex ?? undefined }
-        : undefined;
+      : member;
   if (!body && !mediaKind && !params.revoke && !album) {
     return null;
   }

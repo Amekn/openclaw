@@ -1,5 +1,4 @@
-import type { proto } from "baileys";
-import { extractMessageContent, getContentType, normalizeMessageContent } from "baileys";
+import { extractMessageContent, getContentType, normalizeMessageContent, proto } from "baileys";
 import {
   formatLocationText,
   type ChannelInboundMediaInput,
@@ -135,6 +134,25 @@ function extractContextInfoFromMessage(message: proto.IMessage): proto.IContextI
     }
   }
   return undefined;
+}
+
+export function extractAlbumMember(
+  message: proto.IMessage | null | undefined,
+  normalized = normalizeMessageContent(message ?? undefined),
+) {
+  const association =
+    message?.messageContextInfo?.messageAssociation ??
+    message?.ephemeralMessage?.message?.messageContextInfo?.messageAssociation ??
+    normalized?.messageContextInfo?.messageAssociation;
+  const id = association?.parentMessageKey?.id;
+  if (
+    !id ||
+    proto.MessageAssociation.fromObject({ associationType: association.associationType })
+      .associationType !== proto.MessageAssociation.AssociationType.MEDIA_ALBUM
+  ) {
+    return undefined;
+  }
+  return { id, index: association.messageIndex ?? undefined, expected: undefined };
 }
 
 export function extractContextInfo(

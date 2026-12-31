@@ -75,8 +75,10 @@ describe("web monitor inbox", () => {
     const onMessage = vi.fn();
     const { listener, sock } = await startInboxMonitor(onMessage, { shouldDebounce: () => false });
     const send = (id: string, message: unknown) => {
-      const key = { id, remoteJid: "999@s.whatsapp.net", fromMe: false };
-      sock.ev.emit("messages.upsert", { type: "notify", messages: [{ key, message }] });
+      sock.ev.emit(
+        "messages.upsert",
+        groupUpsert(id, "424242@g.us", "888@s.whatsapp.net", message),
+      );
     };
     const member = (messageIndex: number) => ({
       messageAssociation: {
@@ -85,11 +87,27 @@ describe("web monitor inbox", () => {
         messageIndex,
       },
     });
-    const contextInfo = { stanzaId: "original", quotedMessage: { conversation: "Reference" } };
+    const contextInfo = {
+      stanzaId: "original",
+      quotedMessage: { conversation: "Reference" },
+      mentionedJid: ["123@s.whatsapp.net"],
+    };
     send("set", {
-      ephemeralMessage: { message: { albumMessage: { expectedImageCount: 2, contextInfo } } },
+      ephemeralMessage: { message: { albumMessage: { expectedImageCount: 3, contextInfo } } },
     });
-    send("second", { imageMessage: { mimetype: "image/png" }, messageContextInfo: member(1) });
+    send("removed", { imageMessage: { caption: "Delete" }, messageContextInfo: member(2) });
+    send("withdraw", { protocolMessage: { type: 0, key: { id: "removed" } } });
+    send("second", {
+      imageMessage: { mimetype: "image/png", caption: "Old" },
+      messageContextInfo: member(1),
+    });
+    send("edit", {
+      protocolMessage: {
+        type: 14,
+        key: { id: "second" },
+        editedMessage: { conversation: "Edited" },
+      },
+    });
     send("single", { imageMessage: { caption: "Separate" } });
     send("first", {
       ephemeralMessage: {
@@ -102,12 +120,18 @@ describe("web monitor inbox", () => {
       },
     });
     await waitForInboundWorkDrained();
-    expect(onMessage.mock.calls[1]?.[0].quote?.id).toBe("original");
+    expect(onMessage.mock.calls[1]?.[0]).toMatchObject({
+      quote: { id: "original" },
+      group: { mentions: { jids: ["123@s.whatsapp.net"] } },
+    });
     expect(onMessage.mock.calls.map(([msg]) => msg.payload)).toMatchObject([
       { body: "Separate" },
       {
-        body: "Compare",
-        albumMedia: [{ contentType: "image/jpeg" }, { contentType: "image/png" }],
+        body: "Compare\nEdited",
+        albumMedia: [
+          { messageId: "first", contentType: "image/jpeg" },
+          { messageId: "second", contentType: "image/png" },
+        ],
       },
     ]);
     await listener.close();
