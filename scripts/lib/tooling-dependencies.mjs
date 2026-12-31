@@ -356,10 +356,15 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
               remove(staging);
               throw new Error("Shared tooling installation failed.");
             }
-            tightenOwnedPermissions(staging);
-            const stagingAdmin = git(staging, ["rev-parse", "--absolute-git-dir"]);
-            if (stagingAdmin.status === 0 && stagingAdmin.stdout.trim()) {
-              tightenOwnedPermissions(stagingAdmin.stdout.trim());
+            try {
+              tightenOwnedPermissions(staging);
+              const stagingAdmin = git(staging, ["rev-parse", "--absolute-git-dir"]);
+              if (stagingAdmin.status === 0 && stagingAdmin.stdout.trim()) {
+                tightenOwnedPermissions(stagingAdmin.stdout.trim());
+              }
+            } catch (error) {
+              remove(staging);
+              throw error;
             }
             // This qualifies pnpm's selected execution runtime, not earlier install hooks.
             // Keep launcher diagnostics on stderr; only exact stdout qualifies the receipt.

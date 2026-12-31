@@ -2428,7 +2428,8 @@ assert.throws(() => ${create}, error => error === failure);`
       succeeded(
         run(
           `publisher-${suffix}`,
-          `api.withDependencyCacheLock(cache, lock => api.publishDependencyCache(lock, ${JSON.stringify(path)}, entry, anchor));`,
+          `const published = api.withDependencyCacheLock(cache, lock => api.publishDependencyCache(lock, ${JSON.stringify(path)}, entry, anchor));
+if (!published) api.discardDependencyCacheStage(cache, ${JSON.stringify(path)}, anchor);`,
           lease,
           fd,
         ),
@@ -2441,7 +2442,17 @@ assert.throws(() => ${create}, error => error === failure);`
     const discard = (targetPath = path) =>
       run(
         `publisher-${suffix}`,
-        `process.stdout.write(String(api.withDependencyCacheLock(cache, lock => api.discardDependencyCacheStage(lock, ${JSON.stringify(targetPath)}, anchor))));`,
+        `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const remove = fs.rmSync;
+fs.rmSync = (name, options) => {
+  if (name === ${JSON.stringify(targetPath)} && fs.existsSync(cache + "/.metadata-lock")) {
+    throw new Error("recursive stage removal under cache lock");
+  }
+  return remove(name, options);
+};
+syncBuiltinESMExports();
+process.stdout.write(String(api.discardDependencyCacheStage(cache, ${JSON.stringify(targetPath)}, anchor)));`,
         lease,
         fd,
       );

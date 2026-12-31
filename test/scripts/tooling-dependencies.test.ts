@@ -680,6 +680,11 @@ fs.chmodSync("node_modules/.pnpm/lock.yaml", 0o664);
       const mode = lstatSync(target).mode & 0o7777;
       expect(mode & 0o022, `${target} mode=${mode.toString(8)}`).toBe(0);
     }
+    const capability = spawnSync("git", ["--no-lazy-fetch", "--version"], { env: fixture.env });
+    if (capability.status === 129) {
+      return;
+    }
+    expect(capability.status).toBe(0);
     git("config", "--unset", "openclaw.pr.toolingRoot");
     const discovered = execFileSync(
       "node",

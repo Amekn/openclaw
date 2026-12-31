@@ -288,8 +288,9 @@ and 4 GiB reserve. Frozen installs check before exporting a stage and again
 immediately before pnpm. At each checkpoint the wrapper first tries to hold
 the matching entry under the metadata lock. If another wrapper published it
 during export or installation, or if a late capacity check or install fails,
-the wrapper discards its own unpublished stage and `install` transition under
-the metadata lock. A stage already renamed to its keyed entry keeps its
+the wrapper verifies its unpublished stage under the metadata lock, removes
+the directory outside that lock while its operation lease protects the stage,
+then clears the matching `install` transition under lock. A stage already renamed to its keyed entry keeps its
 transition until registration or recovery. Signals retain the normal process
 termination behavior; collection replays interrupted stages.
 Shared-tooling replacements check before creating their checkout and again

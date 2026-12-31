@@ -1088,8 +1088,7 @@ export function stageDependencyCache(lock, entry, anchor) {
 export function publishDependencyCache(lock, stage, entry, anchor) {
   const context = ledger(lock);
   if (holdDependencyCache(lock, entry, anchor)) {
-    discardDependencyCacheStage(lock, stage, anchor);
-    return;
+    return false;
   }
   if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
     throw new Error("Frozen dependency stage is outside its owned namespace");
@@ -1099,40 +1098,67 @@ export function publishDependencyCache(lock, stage, entry, anchor) {
   // the explicit >24h orphan policy if they die between rename and commit.
   renameSync(stage, entry);
   acquire(context, entry, anchor, true, stage);
+  return true;
 }
 
-export function discardDependencyCacheStage(lock, stage, anchor) {
-  const context = ledger(lock);
-  assertAnchor(anchor);
-  if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
-    throw new Error("Frozen dependency stage is outside its owned namespace");
-  }
-  const row = context.db
-    .prepare("SELECT * FROM dependency_transitions WHERE path = ? AND kind = 'install'")
-    .get(stage);
-  if (!row) {
-    return false;
-  }
-  if (
-    row.anchor_path !== anchor.path ||
-    row.anchor_dev !== String(anchor.dev) ||
-    row.anchor_ino !== String(anchor.ino)
-  ) {
-    throw new Error("Frozen dependency stage belongs to a different anchor");
-  }
-  if (!lstatSync(stage, { throwIfNoEntry: false })) {
-    return false;
-  }
-  if (!rowMatches(row, "", directory(stage))) {
-    throw new Error("PR dependency stage identity changed");
-  }
-  rmSync(stage, { recursive: true });
-  transaction(context, () => {
-    context.db
-      .prepare("DELETE FROM dependency_transitions WHERE path = ? AND kind = 'install'")
-      .run(stage);
+export function discardDependencyCacheStage(cache, stage, anchor) {
+  const identity = withDependencyCacheLock(cache, (lock) => {
+    const context = ledger(lock);
+    assertAnchor(anchor);
+    if (
+      dirname(stage) !== context.cache ||
+      !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))
+    ) {
+      throw new Error("Frozen dependency stage is outside its owned namespace");
+    }
+    const row = context.db
+      .prepare("SELECT * FROM dependency_transitions WHERE path = ? AND kind = 'install'")
+      .get(stage);
+    if (!row) {
+      return;
+    }
+    if (
+      row.anchor_path !== anchor.path ||
+      row.anchor_dev !== String(anchor.dev) ||
+      row.anchor_ino !== String(anchor.ino)
+    ) {
+      throw new Error("Frozen dependency stage belongs to a different anchor");
+    }
+    if (!lstatSync(stage, { throwIfNoEntry: false })) {
+      return;
+    }
+    const current = directory(stage);
+    if (!rowMatches(row, "", current)) {
+      throw new Error("PR dependency stage identity changed");
+    }
+    return current;
   });
-  return true;
+  if (!identity) {
+    return false;
+  }
+  drainDependencyDirectory(stage, identity);
+  return withDependencyCacheLock(cache, (lock) => {
+    const context = ledger(lock);
+    assertAnchor(anchor);
+    if (lstatSync(stage, { throwIfNoEntry: false })) {
+      throw new Error("PR dependency stage identity changed after removal");
+    }
+    return (
+      context.db
+        .prepare(
+          `DELETE FROM dependency_transitions WHERE path = ? AND kind = 'install'
+         AND anchor_path = ? AND anchor_dev = ? AND anchor_ino = ?
+         AND dev = ? AND ino = ? AND uid = ? AND mode = ?`,
+        )
+        .run(
+          stage,
+          anchor.path,
+          String(anchor.dev),
+          String(anchor.ino),
+          ...identityValues(identity),
+        ).changes === 1
+    );
+  });
 }
 
 function assertDependencyTargets(targets, destination) {
@@ -2039,6 +2065,16 @@ export function retireAnchorDependencies(anchor, retire) {
   withCacheOwner(cache, (lock) => settleRetirement(ledger(lock), anchor, snapshot), false);
 }
 
+function drainDependencyDirectory(path, identity) {
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
+    return;
+  }
+  if (!same(directory(path), identity)) {
+    throw new Error("PR dependency retirement identity changed after unlock");
+  }
+  rmSync(path, { recursive: true, force: true });
+}
+
 function collectAndDrain(cache, current, hold) {
   const retired = [];
   const failures = [];
@@ -2056,13 +2092,7 @@ function collectAndDrain(cache, current, hold) {
   });
   for (const { path, identity } of retired) {
     try {
-      if (!lstatSync(path, { throwIfNoEntry: false })) {
-        continue;
-      }
-      if (!same(directory(path), identity)) {
-        throw new Error("PR dependency retirement identity changed after unlock");
-      }
-      rmSync(path, { recursive: true, force: true });
+      drainDependencyDirectory(path, identity);
     } catch (error) {
       failures.push(error);
     }
