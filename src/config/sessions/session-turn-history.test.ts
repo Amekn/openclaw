@@ -90,6 +90,22 @@ it("rejects later saves once one failed, so no later text hides a gap", async ()
   expect(await savedKeys()).toEqual(["a1"]);
 });
 
+it("keeps the turn when the database is locked for a while", async () => {
+  let locked = 2;
+  const history = createSessionTurnHistory({
+    ...scope,
+    runId: "run-1",
+    source: () => {
+      if (locked > 0) {
+        locked -= 1;
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      }
+    },
+  });
+  await Promise.all([history.append([answer("first", "a1")]), history.append(toolGroup())]);
+  expect(await savedKeys()).toEqual(["a1", "t1:call", "t1:result"]);
+});
+
 it("saves again once a refused source allows it", async () => {
   let allowed = false;
   const history = createSessionTurnHistory({

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { persistSessionTranscriptTurn } from "./session-accessor.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
@@ -8,6 +10,22 @@ import type {
   TranscriptMessageAppendResult,
 } from "./session-accessor.types.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
+
+const LOCKED_SAVE_ATTEMPTS = 6;
+const LOCKED_SAVE_RETRY_MS = 250;
+
+async function retryWhileLocked<T>(save: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await save();
+    } catch (error) {
+      if (attempt === LOCKED_SAVE_ATTEMPTS || !isSqliteLockError(error)) {
+        throw error;
+      }
+      await sleep(LOCKED_SAVE_RETRY_MS);
+    }
+  }
+}
 
 type SessionTurnHistoryMessage = AgentMessage & { idempotencyKey: string; __openclaw?: unknown };
 
@@ -50,28 +68,30 @@ export function createSessionTurnHistory(
           throw failure.error;
         }
         try {
-          const turn = await persistSessionTranscriptTurn(scope, {
-            config,
-            runId,
-            expectedSessionId: scope.sessionId,
-            atomicGroup: !options?.onlyUnsaved,
-            updateMode: "inline",
-            assistantItemIds: options?.itemIds,
-            messages: messages.map((message) => ({
-              eventId: randomUUID(),
-              message: sanitizeTranscriptMessageForStorage(message),
-              now: Date.now(),
-              ...(source ? { preparation: { source } } : {}),
-              ...(options?.onlyUnsaved
-                ? {
-                    predicate: {
-                      kind: "message-unsaved" as const,
-                      idempotencyKey: message.idempotencyKey,
-                    },
-                  }
-                : {}),
-            })),
-          });
+          const turn = await retryWhileLocked(() =>
+            persistSessionTranscriptTurn(scope, {
+              config,
+              runId,
+              expectedSessionId: scope.sessionId,
+              atomicGroup: !options?.onlyUnsaved,
+              updateMode: "inline",
+              assistantItemIds: options?.itemIds,
+              messages: messages.map((message) => ({
+                eventId: randomUUID(),
+                message: sanitizeTranscriptMessageForStorage(message),
+                now: Date.now(),
+                ...(source ? { preparation: { source } } : {}),
+                ...(options?.onlyUnsaved
+                  ? {
+                      predicate: {
+                        kind: "message-unsaved" as const,
+                        idempotencyKey: message.idempotencyKey,
+                      },
+                    }
+                  : {}),
+              })),
+            }),
+          );
           if (
             turn.rejectedReason ||
             (!options?.onlyUnsaved && turn.messages.length !== messages.length)
